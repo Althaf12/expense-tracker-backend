@@ -131,6 +131,39 @@ public class IncomeEstimatesService {
     }
 
     /**
+     * Monthly sync for a single user: copies that user's income_estimates rows
+     * to the income table. Estimates are preserved after the copy.
+     *
+     * @param userId the user to sync
+     * @return number of income records inserted
+     */
+    @Transactional
+    @CacheEvict(cacheNames = "incomes", allEntries = true)
+    public int syncIncomeEstimatesForUser(String userId) {
+        List<IncomeEstimates> userEstimates = incomeEstimatesRepository.findByUserIdOrderByYearDescMonthAsc(userId);
+        if (userEstimates.isEmpty()) {
+            logger.info("No income estimates found for userId={}", userId);
+            return 0;
+        }
+        int count = 0;
+        for (IncomeEstimates estimate : userEstimates) {
+            Income income = new Income();
+            income.setUserId(estimate.getUserId());
+            income.setSource(estimate.getSource());
+            income.setAmount(estimate.getAmount());
+            income.setReceivedDate(estimate.getReceivedDate());
+            income.setMonth(estimate.getMonth());
+            income.setYear(estimate.getYear());
+            income.setLastUpdateTmstp(LocalDateTime.now());
+            incomeRepository.save(income);
+            count++;
+            logger.debug("Copied income estimate id={} to income for userId={}", estimate.getIncomeEstimatesId(), userId);
+        }
+        logger.info("Copied {} income estimate(s) to income table for userId={}", count, userId);
+        return count;
+    }
+
+    /**
      * Copies all income_estimates rows into the income table.
      * Income estimates are preserved after the copy.
      */
@@ -199,4 +232,3 @@ public class IncomeEstimatesService {
         return r;
     }
 }
-

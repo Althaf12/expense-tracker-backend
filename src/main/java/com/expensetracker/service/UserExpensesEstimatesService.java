@@ -175,6 +175,34 @@ public class UserExpensesEstimatesService {
     }
 
     /**
+     * Syncs estimates for a single user when their monthly cycle ends.
+     * Performs regular estimates sync + credit card estimates sync for only this user.
+     * CC estimates for this user are deleted after successful sync.
+     *
+     * Cache is evicted so the user sees fresh data on their next request.
+     */
+    @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = "userExpenses", allEntries = true),
+            @CacheEvict(cacheNames = "expenses", allEntries = true)
+    })
+    public void syncEstimatesForUser(String userId) {
+        logger.info("Starting estimates sync for userId={}", userId);
+
+        // 1. Regular estimates
+        syncUserEstimatesToUserExpenses(userId);
+
+        // 2. Credit card estimates
+        int[] ccCounts = syncUserCreditCardEstimatesToUserExpenses(userId);
+        int ccTotal = ccCounts[0] + ccCounts[1] + ccCounts[2];
+        if (ccTotal > 0) {
+            creditCardEstimatesService.deleteCreditCardEstimatesForUser(userId);
+        }
+
+        logger.info("Estimates sync complete for userId={}", userId);
+    }
+
+    /**
      * Syncs estimates for a single user. Returns [inserted, updated, deactivated].
      *
      * Pass 1 – per-estimate: insert/update active ones, deactivate user_expenses for inactive ones.
@@ -397,5 +425,3 @@ public class UserExpensesEstimatesService {
         return r;
     }
 }
-
-

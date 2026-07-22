@@ -1,16 +1,32 @@
 package com.expensetracker.scheduler;
 
+import com.expensetracker.model.User;
+import com.expensetracker.model.UserPreferences;
+import com.expensetracker.repository.UserRepository;
 import com.expensetracker.service.IncomeEstimatesService;
 import com.expensetracker.service.UserExpensesEstimatesService;
+import com.expensetracker.service.UserPreferencesService;
+import com.expensetracker.util.CycleDateHelper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.LocalDate;
+import java.util.List;
+
 /**
- * Scheduler that runs at the start of each month and:
- * 1. Syncs UserExpensesEstimates → UserExpenses for all users.
- * 2. Syncs IncomeEstimates → Income for all users, then clears income_estimates.
+ * Daily scheduler that syncs estimates → actual tables for each user whose
+ * monthly cycle ends on "yesterday".
+ *
+ * <p>Order per user:</p>
+ * <ol>
+ *   <li>UserExpensesEstimates (+ CreditCardEstimates) → user_expenses</li>
+ *   <li>IncomeEstimates → income (estimates are preserved, CC estimates are deleted)</li>
+ * </ol>
+ *
+ * <p>Runs at 00:01 (one minute after MonthlyBalanceScheduler at 00:00) to avoid
+ * any race condition with the balance snapshot.</p>
  */
 @Component
 public class EstimatesScheduler {
@@ -19,34 +35,55 @@ public class EstimatesScheduler {
 
     private final UserExpensesEstimatesService userExpensesEstimatesService;
     private final IncomeEstimatesService incomeEstimatesService;
+    private final UserRepository userRepository;
+    private final UserPreferencesService userPreferencesService;
 
     public EstimatesScheduler(UserExpensesEstimatesService userExpensesEstimatesService,
-                               IncomeEstimatesService incomeEstimatesService) {
+                               IncomeEstimatesService incomeEstimatesService,
+                               UserRepository userRepository,
+                               UserPreferencesService userPreferencesService) {
         this.userExpensesEstimatesService = userExpensesEstimatesService;
         this.incomeEstimatesService = incomeEstimatesService;
+        this.userRepository = userRepository;
+        this.userPreferencesService = userPreferencesService;
     }
 
     /**
-     * Runs at 00:01 on the 1st day of every month (one minute after midnight,
-     * to avoid any race condition with other month-start schedulers).
-     * Cron: second  minute  hour  day-of-month  month  day-of-week
+     * Runs every day at 00:01. For each user whose cycle ended yesterday,
+     * syncs their estimates into the actual expense and income tables.
      */
-    @Scheduled(cron = "0 1 0 1 * ?")
-    public void runMonthlyEstimatesSync() {
-        // ── 1. Expenses estimates → user_expenses ──────────────────────────
-        logger.info("Starting monthly estimates → user_expenses sync");
-        try {
-            userExpensesEstimatesService.syncAllUsersEstimatesToUserExpenses();
-        } catch (Exception e) {
-            logger.error("Error during monthly estimates sync", e);
+    @Scheduled(cron = "0 1 0 * * ?")
+    public void runDailyEstimatesSync() {
+        LocalDate today = LocalDate.now();
+        logger.debug("EstimatesScheduler daily check running for date: {}", today);
+
+        List<User> allUsers = userRepository.findAll();
+        int processed = 0;
+
+        for (User user : allUsers) {
+            try {
+                Integer cycleDate = userPreferencesService.findByUserId(user.getUserId())
+                        .map(UserPreferences::getMonthlyCycleDate)
+                        .orElse(null);
+
+                if (CycleDateHelper.shouldFireToday(today, cycleDate)) {
+                    logger.info("Estimates sync cycle triggered for userId={}", user.getUserId());
+
+                    // 1. Expense estimates + credit card estimates → user_expenses
+                    userExpensesEstimatesService.syncEstimatesForUser(user.getUserId());
+
+                    // 2. Income estimates → income (estimates preserved)
+                    incomeEstimatesService.syncIncomeEstimatesForUser(user.getUserId());
+
+                    processed++;
+                }
+            } catch (Exception e) {
+                logger.error("Error during estimates sync for userId={}", user.getUserId(), e);
+            }
         }
 
-        // ── 2. Income estimates → income (then clear income_estimates) ─────
-        logger.info("Starting monthly income estimates → income sync");
-        try {
-            incomeEstimatesService.syncAllIncomeEstimatesToIncome();
-        } catch (Exception e) {
-            logger.error("Error during monthly income estimates sync", e);
+        if (processed > 0) {
+            logger.info("EstimatesScheduler: processed {} user(s) on {}", processed, today);
         }
     }
 }

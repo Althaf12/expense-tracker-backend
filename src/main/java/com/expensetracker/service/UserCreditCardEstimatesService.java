@@ -89,6 +89,16 @@ public class UserCreditCardEstimatesService {
         logger.info("All credit card estimates deleted after successful monthly sync");
     }
 
+    /**
+     * Deletes all credit card estimates for a specific user after their
+     * monthly cycle sync completes.
+     */
+    @Transactional
+    public void deleteCreditCardEstimatesForUser(String userId) {
+        repository.deleteByUserId(userId);
+        logger.info("Credit card estimates deleted for userId={} after successful monthly sync", userId);
+    }
+
     private UserCreditCardEstimatesResponse toResponse(UserCreditCardEstimates e) {
         UserCreditCardEstimatesResponse r = new UserCreditCardEstimatesResponse();
         r.setUserCreditCardEstimatesId(e.getUserCreditCardEstimatesId());
@@ -100,4 +110,3 @@ public class UserCreditCardEstimatesService {
         return r;
     }
 }
-

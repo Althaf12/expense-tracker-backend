@@ -20,5 +20,7 @@ public interface UserCreditCardEstimatesRepository extends JpaRepository<UserCre
     /** Returns all distinct userIds that have at least one credit card estimate. */
     @Query("SELECT DISTINCT c.userId FROM UserCreditCardEstimates c")
     List<String> findDistinctUserIds();
-}
 
+    /** Deletes all credit card estimates for a specific user. */
+    void deleteByUserId(String userId);
+}
