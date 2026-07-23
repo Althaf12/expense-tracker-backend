@@ -59,6 +59,27 @@ public final class CycleDateHelper {
     }
 
     /**
+     * Returns {@code true} when a reminder email should be sent to the user today —
+     * i.e., when <em>tomorrow</em> is their effective cycle-end date.
+     *
+     * <p>Examples:</p>
+     * <ul>
+     *   <li>null / 31 (default): cycle ends on last calendar day → reminder fires on the
+     *       second-to-last day of the month.</li>
+     *   <li>25: cycle ends on the 25th → reminder fires on the 24th.</li>
+     *   <li>30 in February (28 days): effective end = 28th → reminder fires on the 27th.</li>
+     * </ul>
+     *
+     * @param today     the current date
+     * @param cycleDate the user's stored {@code monthly_cycle_date}, may be {@code null}
+     * @return {@code true} if a reminder email should be sent to this user today
+     */
+    public static boolean shouldSendReminderToday(LocalDate today, Integer cycleDate) {
+        LocalDate tomorrow = today.plusDays(1);
+        return isEffectiveCycleEnd(tomorrow, cycleDate);
+    }
+
+    /**
      * Returns the {@link YearMonth} that should be processed when the cycle fires.
      *
      * <p>This is the calendar month of the cycle-end day (yesterday), so that:</p>
