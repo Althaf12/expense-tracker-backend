@@ -52,10 +52,6 @@ public class UserPreferencesService {
         if (incomeMonth != null) incomeMonth = incomeMonth.trim().toUpperCase();
         String showHideInfo = prefs.getShowHideInfo();
         if (showHideInfo != null) showHideInfo = showHideInfo.trim().toUpperCase();
-        Integer monthlyCycleDate = prefs.getMonthlyCycleDate();
-        if (monthlyCycleDate != null && (monthlyCycleDate < 1 || monthlyCycleDate > 31)) {
-            throw new IllegalArgumentException("monthlyCycleDate must be between 1 and 31");
-        }
 
         Optional<UserPreferences> existingOpt = userPreferencesRepository.findByUserId(userId);
         UserPreferences entity;
@@ -97,9 +93,6 @@ public class UserPreferencesService {
                 entity.setShowHideInfo(showHideInfo);
             }
 
-            if (monthlyCycleDate != null) {
-                entity.setMonthlyCycleDate(monthlyCycleDate);
-            }
 
         } else {
             // Ensure user exists before creating preferences
@@ -144,9 +137,6 @@ public class UserPreferencesService {
                 entity.setShowHideInfo(showHideInfo);
             }
 
-            if (monthlyCycleDate != null) {
-                entity.setMonthlyCycleDate(monthlyCycleDate);
-            }
         }
 
         entity.setLastUpdateTmstp(LocalDateTime.now());
@@ -163,7 +153,6 @@ public class UserPreferencesService {
                 if (theme != null && !theme.isBlank()) existing.setTheme(theme);
                 if (incomeMonth != null && !incomeMonth.isBlank()) existing.setIncomeMonth(incomeMonth);
                 if (showHideInfo != null && !showHideInfo.isBlank()) existing.setShowHideInfo(showHideInfo);
-                if (monthlyCycleDate != null) existing.setMonthlyCycleDate(monthlyCycleDate);
                 existing.setLastUpdateTmstp(LocalDateTime.now());
                 return userPreferencesRepository.save(existing);
             }

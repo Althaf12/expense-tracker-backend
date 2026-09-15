@@ -1,14 +1,11 @@
 package com.expensetracker.admin.controller;
 
 import com.expensetracker.model.User;
-import com.expensetracker.model.UserPreferences;
 import com.expensetracker.repository.UserRepository;
 import com.expensetracker.service.CurrentBalanceUpdateService;
 import com.expensetracker.service.IncomeEstimatesService;
 import com.expensetracker.service.ReminderEmailService;
 import com.expensetracker.service.UserExpensesEstimatesService;
-import com.expensetracker.service.UserPreferencesService;
-import com.expensetracker.util.CycleDateHelper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
@@ -37,20 +34,17 @@ public class AdminSchedulerController {
     private final CurrentBalanceUpdateService currentBalanceUpdateService;
     private final ReminderEmailService reminderEmailService;
     private final UserRepository userRepository;
-    private final UserPreferencesService userPreferencesService;
 
     public AdminSchedulerController(UserExpensesEstimatesService userExpensesEstimatesService,
                                     IncomeEstimatesService incomeEstimatesService,
                                     CurrentBalanceUpdateService currentBalanceUpdateService,
                                     ReminderEmailService reminderEmailService,
-                                    UserRepository userRepository,
-                                    UserPreferencesService userPreferencesService) {
+                                    UserRepository userRepository) {
         this.userExpensesEstimatesService = userExpensesEstimatesService;
         this.incomeEstimatesService = incomeEstimatesService;
         this.currentBalanceUpdateService = currentBalanceUpdateService;
         this.reminderEmailService = reminderEmailService;
         this.userRepository = userRepository;
-        this.userPreferencesService = userPreferencesService;
     }
 
     /**
@@ -64,10 +58,7 @@ public class AdminSchedulerController {
         logger.warn("Admin manually triggered estimates sync");
 
         try {
-            // Sync expense estimates
             userExpensesEstimatesService.syncAllUsersEstimatesToUserExpenses();
-
-            // Sync income estimates (but don't delete them)
             int incomeCount = incomeEstimatesService.syncAllIncomeEstimatesToIncome();
 
             logger.info("Admin estimates sync completed successfully");
@@ -113,14 +104,14 @@ public class AdminSchedulerController {
     }
 
     /**
-     * Manually trigger the cycle reminder email for all users whose cycle ends tomorrow.
-     * Normally runs at 09:00 every day.
+     * Manually trigger the month-end reminder email for all users.
+     * Normally runs at 09:00 on the last day of each month.
      *
      * POST /api/admin/scheduler/run-cycle-reminder-emails
      */
     @PostMapping("/run-cycle-reminder-emails")
     public ResponseEntity<?> runCycleReminderEmails() {
-        logger.warn("Admin manually triggered cycle reminder emails");
+        logger.warn("Admin manually triggered month-end reminder emails");
 
         if (!reminderEmailService.isMailServiceAvailable()) {
             return ResponseEntity.status(503).body(Map.of(
@@ -136,28 +127,20 @@ public class AdminSchedulerController {
 
         for (User user : allUsers) {
             try {
-                Integer cycleDate = userPreferencesService.findByUserId(user.getUserId())
-                        .map(UserPreferences::getMonthlyCycleDate)
-                        .orElse(null);
-
-                if (CycleDateHelper.shouldSendReminderToday(today, cycleDate)) {
-                    LocalDate cycleEndDate = today.plusDays(1);
-                    reminderEmailService.sendCycleReminderEmail(user.getUserId(), cycleEndDate);
-                    sent++;
-                }
+                reminderEmailService.sendCycleReminderEmail(user.getUserId(), today);
+                sent++;
             } catch (Exception e) {
-                logger.error("Failed to send cycle reminder email to userId={}", user.getUserId(), e);
+                logger.error("Failed to send reminder email to userId={}", user.getUserId(), e);
                 failed++;
             }
         }
 
-        logger.info("Admin cycle reminder emails: sent={}, failed={}", sent, failed);
+        logger.info("Admin month-end reminder emails: sent={}, failed={}", sent, failed);
         return ResponseEntity.ok(Map.of(
                 "status", "success",
-                "message", "Cycle reminder emails triggered",
+                "message", "Month-end reminder emails triggered",
                 "sent", sent,
                 "failed", failed
         ));
     }
 }
-

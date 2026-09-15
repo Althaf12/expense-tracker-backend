@@ -52,13 +52,6 @@ public class UserPreferences {
     @Column(name = "bank_statement_password", length = 500)
     private String bankStatementPassword;
 
-    /**
-     * Day of month (1-31) when the user's monthly cycle ends.
-     * Null or 31 = last calendar day of the month (default behavior).
-     * Values 29/30 are capped to the actual last day in short months (e.g. Feb).
-     */
-    @Column(name = "monthly_cycle_date")
-    private Integer monthlyCycleDate;
 
     @PrePersist
     public void prePersist() {

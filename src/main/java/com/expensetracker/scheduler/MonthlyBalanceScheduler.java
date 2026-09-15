@@ -1,30 +1,19 @@
 package com.expensetracker.scheduler;
 
 import com.expensetracker.model.User;
-import com.expensetracker.model.UserPreferences;
-import com.expensetracker.service.MonthlyBalanceService;
-import com.expensetracker.service.UserPreferencesService;
 import com.expensetracker.repository.UserRepository;
-import com.expensetracker.util.CycleDateHelper;
+import com.expensetracker.service.MonthlyBalanceService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.List;
 
 /**
- * Daily scheduler that generates a monthly balance snapshot for each user
- * whose monthly cycle ends on "yesterday".
- *
- * <p>The firing day per user = (monthlyCycleDate + 1). For example:</p>
- * <ul>
- *   <li>null / 31 → fires on 1st of every month (last calendar day behaviour)</li>
- *   <li>25 → fires on the 26th of every month</li>
- *   <li>29 / 30 → fires on Mar 1 in a 28-day February, otherwise on the 30th/31st</li>
- * </ul>
+ * Monthly scheduler that generates a monthly balance snapshot for all users.
+ * Runs at 00:00 on the 1st of every month, capturing the previous month's balance.
  */
 @Component
 public class MonthlyBalanceScheduler {
@@ -33,48 +22,35 @@ public class MonthlyBalanceScheduler {
 
     private final MonthlyBalanceService monthlyBalanceService;
     private final UserRepository userRepository;
-    private final UserPreferencesService userPreferencesService;
 
     public MonthlyBalanceScheduler(MonthlyBalanceService monthlyBalanceService,
-                                   UserRepository userRepository,
-                                   UserPreferencesService userPreferencesService) {
+                                   UserRepository userRepository) {
         this.monthlyBalanceService = monthlyBalanceService;
         this.userRepository = userRepository;
-        this.userPreferencesService = userPreferencesService;
     }
 
     /**
-     * Runs every day at 00:00. For each user whose cycle ended yesterday,
-     * generates the monthly balance snapshot for the calendar month containing yesterday.
+     * Runs at 00:00 on the 1st of every month.
+     * Generates the monthly balance snapshot for the previous month for all users.
+     * Cron: "0 0 0 1 * ?" — second minute hour day-of-month month day-of-week
      */
-    @Scheduled(cron = "0 0 0 * * ?")
-    public void runDailyMonthlyBalanceCheck() {
-        LocalDate today = LocalDate.now();
-        logger.debug("MonthlyBalanceScheduler daily check running for date: {}", today);
+    @Scheduled(cron = "0 0 0 1 * ?")
+    public void runMonthlyBalanceSnapshot() {
+        YearMonth targetMonth = YearMonth.now().minusMonths(1);
+        logger.info("MonthlyBalanceScheduler triggered — generating balance for {}", targetMonth);
 
         List<User> allUsers = userRepository.findAll();
         int processed = 0;
 
         for (User user : allUsers) {
             try {
-                Integer cycleDate = userPreferencesService.findByUserId(user.getUserId())
-                        .map(UserPreferences::getMonthlyCycleDate)
-                        .orElse(null);
-
-                if (CycleDateHelper.shouldFireToday(today, cycleDate)) {
-                    YearMonth targetMonth = CycleDateHelper.resolveTargetMonth(today);
-                    logger.info("Monthly balance cycle triggered for userId={} → generating balance for {}",
-                            user.getUserId(), targetMonth);
-                    monthlyBalanceService.generateForUserAndMonth(user.getUserId(), targetMonth);
-                    processed++;
-                }
+                monthlyBalanceService.generateForUserAndMonth(user.getUserId(), targetMonth);
+                processed++;
             } catch (Exception e) {
                 logger.error("Error generating monthly balance for userId={}", user.getUserId(), e);
             }
         }
 
-        if (processed > 0) {
-            logger.info("MonthlyBalanceScheduler: processed {} user(s) on {}", processed, today);
-        }
+        logger.info("MonthlyBalanceScheduler complete: processed {} user(s) for {}", processed, targetMonth);
     }
 }
