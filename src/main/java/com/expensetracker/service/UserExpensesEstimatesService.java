@@ -20,9 +20,12 @@ import org.springframework.cache.annotation.Caching;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -315,10 +318,11 @@ public class UserExpensesEstimatesService {
      * Syncs credit card estimates for a single user into user_expenses under
      * the "Credit Card" category. Returns [inserted, updated, deactivated].
      *
-     * Matching key: userId + cardName + creditCardCategoryId.
-     * All credit card estimate records are treated as active (no status column).
+     * Key difference: Groups all estimates by cardName and sums the amounts.
+     * This ensures that multiple transactions for the same card are consolidated
+     * into a single user_expense entry with the total amount.
      *
-     * Pass 1 – per-estimate: insert new / update changed.
+     * Pass 1 – per-card (aggregated): insert new / update changed.
      * Pass 2 – tombstone: deactivate any active user_expense in the Credit Card category
      *           whose cardName no longer exists in credit card estimates (i.e. was deleted).
      */
@@ -337,36 +341,55 @@ public class UserExpensesEstimatesService {
 
         int inserted = 0, updated = 0, deactivated = 0;
 
-        // ── Pass 1: process each CC estimate ─────────────────────────────────
+        // ── Group CC estimates by cardName and sum amounts ──────────────────
+        Map<String, BigDecimal> cardNameTotalAmountMap = new HashMap<>();
         for (UserCreditCardEstimates cc : ccEstimates) {
             if (cc.getCardName() == null || cc.getCardName().isBlank()) {
                 continue;
             }
+            String cardNameLower = cc.getCardName().toLowerCase();
+            BigDecimal currentTotal = cardNameTotalAmountMap.getOrDefault(cardNameLower, BigDecimal.ZERO);
+            BigDecimal ccAmount = cc.getAmount() != null ? cc.getAmount() : BigDecimal.ZERO;
+            cardNameTotalAmountMap.put(cardNameLower, currentTotal.add(ccAmount));
+        }
+
+        // ── Pass 1: process each card (aggregated total) ────────────────────
+        for (Map.Entry<String, BigDecimal> entry : cardNameTotalAmountMap.entrySet()) {
+            String cardNameLower = entry.getKey();
+            BigDecimal totalAmount = entry.getValue();
+
+            // Retrieve original card name (with original casing) from the first match
+            String originalCardName = ccEstimates.stream()
+                    .filter(cc -> cc.getCardName() != null && cc.getCardName().toLowerCase().equals(cardNameLower))
+                    .map(UserCreditCardEstimates::getCardName)
+                    .findFirst()
+                    .orElse(cardNameLower);
 
             Optional<UserExpenses> existingOpt = userExpensesRepository
                     .findByUserIdAndUserExpenseNameIgnoreCaseAndUserExpenseCategoryId(
-                            userId, cc.getCardName(), creditCardCategoryId);
+                            userId, originalCardName, creditCardCategoryId);
 
             if (existingOpt.isEmpty()) {
                 // INSERT
                 UserExpenses ue = new UserExpenses();
                 ue.setUserId(userId);
-                ue.setUserExpenseName(cc.getCardName());
+                ue.setUserExpenseName(originalCardName);
                 ue.setUserExpenseCategoryId(creditCardCategoryId);
-                ue.setAmount(cc.getAmount());
+                ue.setAmount(totalAmount);
                 ue.setPaid("N");
                 ue.setStatus("A");
                 ue.setLastUpdateTmstp(LocalDateTime.now());
                 userExpensesRepository.save(ue);
                 inserted++;
-                logger.debug("Inserted credit card user_expense '{}' for userId={}", cc.getCardName(), userId);
+                logger.debug("Inserted credit card user_expense '{}' with total amount {} for userId={}",
+                        originalCardName, totalAmount, userId);
             } else {
                 // UPDATE if amount changed or record was inactive
                 UserExpenses ue = existingOpt.get();
                 boolean changed = false;
 
-                if (!Objects.equals(ue.getAmount(), cc.getAmount())) {
-                    ue.setAmount(cc.getAmount());
+                if (!Objects.equals(ue.getAmount(), totalAmount)) {
+                    ue.setAmount(totalAmount);
                     changed = true;
                 }
                 if (!"A".equals(ue.getStatus())) {
@@ -377,16 +400,14 @@ public class UserExpensesEstimatesService {
                     ue.setLastUpdateTmstp(LocalDateTime.now());
                     userExpensesRepository.save(ue);
                     updated++;
-                    logger.debug("Updated credit card user_expense '{}' for userId={}", cc.getCardName(), userId);
+                    logger.debug("Updated credit card user_expense '{}' with total amount {} for userId={}",
+                            originalCardName, totalAmount, userId);
                 }
             }
         }
 
         // ── Pass 2: tombstone – deactivate CC user_expenses with no matching estimate ──
-        Set<String> activeCardNames = ccEstimates.stream()
-                .filter(cc -> cc.getCardName() != null && !cc.getCardName().isBlank())
-                .map(cc -> cc.getCardName().toLowerCase())
-                .collect(Collectors.toSet());
+        Set<String> activeCardNames = cardNameTotalAmountMap.keySet();
 
         List<UserExpenses> activeCcExpenses = userExpensesRepository
                 .findByUserIdAndStatusAndUserExpenseCategoryId(userId, "A", creditCardCategoryId);
@@ -401,7 +422,7 @@ public class UserExpensesEstimatesService {
             }
         }
 
-        logger.info("Credit card estimates sync for userId={}: inserted={}, updated={}, deleted={}",
+        logger.info("Credit card estimates sync for userId={}: inserted={}, updated={}, deleted={} (aggregated by card)",
                 userId, inserted, updated, deactivated);
         return new int[]{inserted, updated, deactivated};
     }
