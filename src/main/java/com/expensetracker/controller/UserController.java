@@ -68,6 +68,7 @@ public class UserController {
 
             User u = new User();
             u.setUserId(userId);
+            u.setEmail(request.getEmail());
             User saved = userService.createOrUpdateUser(u);
 
             // If this is a new user, initialize default data
@@ -158,6 +159,7 @@ public class UserController {
         User user = opt.get();
         UserResponse resp = new UserResponse();
         resp.setUserId(user.getUserId());
+        resp.setEmail(user.getEmail());
         resp.setStatus(user.getStatus());
         resp.setLastSeenAt(user.getLastSeenAt());
         resp.setCreatedAt(user.getCreatedAt());

@@ -46,7 +46,7 @@ public class ReminderEmailService {
     /**
      * Sends a monthly cycle reminder email to the given user.
      *
-     * @param toEmail       the recipient email address (userId)
+     * @param toEmail       the recipient email address
      * @param cycleEndDate  the effective cycle-end date (tomorrow from the scheduler's perspective)
      */
     public void sendCycleReminderEmail(String toEmail, LocalDate cycleEndDate) throws MessagingException {

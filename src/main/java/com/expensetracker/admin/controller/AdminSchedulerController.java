@@ -126,8 +126,13 @@ public class AdminSchedulerController {
         int failed = 0;
 
         for (User user : allUsers) {
+            if (user.getEmail() == null || user.getEmail().isBlank()) {
+                logger.warn("Skipping reminder email for userId={} because no email is configured", user.getUserId());
+                failed++;
+                continue;
+            }
             try {
-                reminderEmailService.sendCycleReminderEmail(user.getUserId(), today);
+                reminderEmailService.sendCycleReminderEmail(user.getEmail().trim(), today.plusDays(1));
                 sent++;
             } catch (Exception e) {
                 logger.error("Failed to send reminder email to userId={}", user.getUserId(), e);

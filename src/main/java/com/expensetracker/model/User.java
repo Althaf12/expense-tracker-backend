@@ -20,6 +20,9 @@ public class User {
     @Column(name = "user_id", nullable = false, length = 100)
     private String userId;
 
+    @Column(name = "email", nullable = true, length = 255)
+    private String email;
+
     @Column(name = "status", nullable = false, length = 10)
     private String status; // ACTIVE, INACTIVE
 

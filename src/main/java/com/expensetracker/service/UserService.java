@@ -42,6 +42,9 @@ public class UserService {
             // Update existing user - update lastSeenAt
             User existing = existingOpt.get();
             existing.setLastSeenAt(LocalDateTime.now());
+            if (user.getEmail() != null) {
+                existing.setEmail(user.getEmail().trim());
+            }
             if (user.getStatus() != null && !user.getStatus().isBlank()) {
                 existing.setStatus(user.getStatus());
             }
