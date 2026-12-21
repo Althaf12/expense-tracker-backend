@@ -52,8 +52,10 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                 // Health check endpoint (if any)
                 .requestMatchers("/actuator/health").permitAll()
-                // Admin maintenance endpoints (sync, cache clear) - no JWT required for internal ops
-                .requestMatchers("/api/admin/**").permitAll()
+                // Admin maintenance endpoints: only user IDs listed in app.admin.user-ids
+                .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                // Generates balances for every user at once: admin only
+                .requestMatchers(HttpMethod.POST, "/api/monthly-balance/generate").hasRole("ADMIN")
                 // All other API endpoints require authentication
                 .requestMatchers("/api/**").authenticated()
                 .anyRequest().authenticated()

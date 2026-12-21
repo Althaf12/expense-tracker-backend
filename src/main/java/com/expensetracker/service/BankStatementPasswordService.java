@@ -10,9 +10,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.Optional;
@@ -30,19 +32,30 @@ public class BankStatementPasswordService {
 
     private static final Logger logger = LoggerFactory.getLogger(BankStatementPasswordService.class);
 
-    private static final String ALGORITHM = "AES/CBC/PKCS5Padding";
+    /** Values written before AES-GCM: readable, and re-saved in the new form on next use. */
+    private static final String LEGACY_ALGORITHM = "AES/CBC/PKCS5Padding";
+    private static final String ALGORITHM = "AES/GCM/NoPadding";
+    private static final String V2 = "v2:";
+    private static final SecureRandom RANDOM = new SecureRandom();
 
+    private final byte[] legacyKey;
     private final byte[] encryptionKey;
     private final UserPreferencesRepository preferencesRepository;
 
     public BankStatementPasswordService(
             @Value("${app.bank-statement.encryption-key}") String rawKey,
             UserPreferencesRepository preferencesRepository) {
-        // Key must be exactly 32 bytes for AES-256; pad / trim as needed
         byte[] keyBytes = rawKey.getBytes(StandardCharsets.UTF_8);
+        // The old scheme padded or cut the configured text to 32 bytes; kept only to read old values
         byte[] fixed = new byte[32];
         System.arraycopy(keyBytes, 0, fixed, 0, Math.min(keyBytes.length, 32));
-        this.encryptionKey       = fixed;
+        this.legacyKey = fixed;
+        // AES-256 key derived from the whole configured value
+        try {
+            this.encryptionKey = MessageDigest.getInstance("SHA-256").digest(keyBytes);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
         this.preferencesRepository = preferencesRepository;
     }
 
@@ -66,7 +79,14 @@ public class BankStatementPasswordService {
         String stored = prefs.get().getBankStatementPassword();
         if (stored == null || stored.isBlank()) return null;
         try {
-            return decrypt(stored);
+            if (stored.startsWith(V2)) {
+                return decrypt(stored, userId);
+            }
+            String plain = decryptLegacy(stored);
+            prefs.get().setBankStatementPassword(encrypt(plain, userId));
+            preferencesRepository.save(prefs.get());
+            logger.info("Bank statement password re-encrypted with AES-GCM for userId={}", userId);
+            return plain;
         } catch (Exception e) {
             logger.error("Failed to decrypt stored bank statement password for userId={}", userId, e);
             throw new BankStatementProcessingException(
@@ -84,7 +104,7 @@ public class BankStatementPasswordService {
     @Transactional
     public void storePassword(String userId, String plainPassword) {
         try {
-            String encrypted = encrypt(plainPassword);
+            String encrypted = encrypt(plainPassword, userId);
             UserPreferences prefs = preferencesRepository.findByUserId(userId)
                     .orElseGet(() -> {
                         UserPreferences p = new UserPreferences();
@@ -117,26 +137,29 @@ public class BankStatementPasswordService {
 
     // ── Crypto helpers ───────────────────────────────────────────────────────
 
-    private String encrypt(String plainText) throws Exception {
-        byte[] iv = new byte[16];
-        new SecureRandom().nextBytes(iv);
-
+    /** AES-256-GCM with a random 96-bit nonce; the user ID is authenticated, so a value cannot be moved to another user. */
+    private String encrypt(String plainText, String userId) throws Exception {
+        byte[] iv = new byte[12];
+        RANDOM.nextBytes(iv);
         Cipher cipher = Cipher.getInstance(ALGORITHM);
-        cipher.init(Cipher.ENCRYPT_MODE,
-                new SecretKeySpec(encryptionKey, "AES"),
-                new IvParameterSpec(iv));
-
+        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(encryptionKey, "AES"), new GCMParameterSpec(128, iv));
+        cipher.updateAAD(userId.getBytes(StandardCharsets.UTF_8));
         byte[] cipherText = cipher.doFinal(plainText.getBytes(StandardCharsets.UTF_8));
-
-        // Store IV + cipherText together so we can decrypt later
         byte[] combined = new byte[iv.length + cipherText.length];
         System.arraycopy(iv, 0, combined, 0, iv.length);
         System.arraycopy(cipherText, 0, combined, iv.length, cipherText.length);
-
-        return Base64.getEncoder().encodeToString(combined);
+        return V2 + Base64.getEncoder().encodeToString(combined);
     }
 
-    private String decrypt(String base64Combined) throws Exception {
+    private String decrypt(String stored, String userId) throws Exception {
+        byte[] combined = Base64.getDecoder().decode(stored.substring(V2.length()));
+        Cipher cipher = Cipher.getInstance(ALGORITHM);
+        cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(encryptionKey, "AES"), new GCMParameterSpec(128, combined, 0, 12));
+        cipher.updateAAD(userId.getBytes(StandardCharsets.UTF_8));
+        return new String(cipher.doFinal(combined, 12, combined.length - 12), StandardCharsets.UTF_8);
+    }
+
+    private String decryptLegacy(String base64Combined) throws Exception {
         byte[] combined = Base64.getDecoder().decode(base64Combined);
 
         byte[] iv         = new byte[16];
@@ -144,9 +167,9 @@ public class BankStatementPasswordService {
         System.arraycopy(combined, 0, iv, 0, 16);
         System.arraycopy(combined, 16, cipherText, 0, cipherText.length);
 
-        Cipher cipher = Cipher.getInstance(ALGORITHM);
+        Cipher cipher = Cipher.getInstance(LEGACY_ALGORITHM);
         cipher.init(Cipher.DECRYPT_MODE,
-                new SecretKeySpec(encryptionKey, "AES"),
+                new SecretKeySpec(legacyKey, "AES"),
                 new IvParameterSpec(iv));
 
         return new String(cipher.doFinal(cipherText), StandardCharsets.UTF_8);

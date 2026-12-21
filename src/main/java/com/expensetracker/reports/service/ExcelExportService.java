@@ -2,7 +2,6 @@ package com.expensetracker.reports.service;
 
 import com.expensetracker.model.Expense;
 import com.expensetracker.model.Income;
-import com.expensetracker.model.UserExpenseCategory;
 import com.expensetracker.reports.dto.ExportRequest;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.ss.util.CellRangeAddress;

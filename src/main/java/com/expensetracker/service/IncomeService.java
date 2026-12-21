@@ -53,8 +53,9 @@ public class IncomeService {
             throw new IllegalArgumentException("income not found");
         }
         Income existing = opt.get();
-        if (userId != null && !userId.equals(existing.getUserId())) {
-            throw new IllegalArgumentException("userId mismatch");
+        // Only the owner may update
+        if (userId == null || !userId.equals(existing.getUserId())) {
+            throw new IllegalArgumentException("income not found");
         }
         if (updated.getSource() != null) existing.setSource(updated.getSource());
         if (updated.getAmount() != null) existing.setAmount(updated.getAmount());
@@ -133,14 +134,6 @@ public class IncomeService {
             default                         -> "receivedDate";
         };
         return Sort.by(dir, prop).and(Sort.by(Sort.Direction.DESC, "incomeId"));
-    }
-
-    @CacheEvict(allEntries = true)
-    public void deleteIncome(Integer incomeId) {
-        logger.info("Deleting income: {}", incomeId);
-        Optional<Income> opt = incomeRepository.findById(incomeId);
-        incomeRepository.deleteById(incomeId);
-        opt.ifPresent(i -> closingBalanceService.recalculate(i.getUserId()));
     }
 
     @CacheEvict(allEntries = true)

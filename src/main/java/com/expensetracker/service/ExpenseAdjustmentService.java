@@ -20,7 +20,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -247,6 +246,14 @@ public class ExpenseAdjustmentService {
      * Get total completed adjustment amount for a specific expense.
      */
     public BigDecimal getTotalCompletedAdjustmentForExpense(Integer expenseId) {
+        return adjustmentRepository.getTotalCompletedAdjustmentForExpense(expenseId);
+    }
+
+    /**
+     * Same total, but only for an expense owned by {@code userId}.
+     */
+    public BigDecimal getTotalCompletedAdjustmentForExpense(String userId, Integer expenseId) {
+        validateExpenseForUser(expenseId, userId);
         return adjustmentRepository.getTotalCompletedAdjustmentForExpense(expenseId);
     }
 

@@ -8,6 +8,8 @@ import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
+import com.expensetracker.security.UserScopeInterceptor;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 import org.slf4j.Logger;
@@ -25,6 +27,18 @@ public class WebConfig implements WebMvcConfigurer {
     // Comma-separated list of allowed origins/patterns. Can be set via environment variable APP_CORS_ALLOWED_ORIGINS
     @Value("${app.cors.allowed-origins:}")
     private String allowedOriginsProperty;
+
+    private final UserScopeInterceptor userScopeInterceptor;
+
+    public WebConfig(UserScopeInterceptor userScopeInterceptor) {
+        this.userScopeInterceptor = userScopeInterceptor;
+    }
+
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        // Every user-scoped request must be about the signed-in user
+        registry.addInterceptor(userScopeInterceptor).addPathPatterns("/api/**");
+    }
 
     @Override
     public void addCorsMappings(CorsRegistry registry) {

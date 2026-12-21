@@ -145,7 +145,8 @@ public class ExpenseAdjustmentController {
     public ResponseEntity<Map<String, BigDecimal>> getTotalAdjustmentForExpense(
             @PathVariable Integer expenseId) {
         logger.info("Fetching total completed adjustment for expenseId: {}", expenseId);
-        BigDecimal total = adjustmentService.getTotalCompletedAdjustmentForExpense(expenseId);
+        String userId = com.expensetracker.security.UserScope.requireCurrentUserId();
+        BigDecimal total = adjustmentService.getTotalCompletedAdjustmentForExpense(userId, expenseId);
         return ResponseEntity.ok(Map.of("totalAdjustment", total));
     }
 

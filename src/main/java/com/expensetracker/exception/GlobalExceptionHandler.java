@@ -13,6 +13,12 @@ import java.util.Map;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
     private static final Logger logger = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+    @ExceptionHandler(ForbiddenException.class)
+    public ResponseEntity<Map<String, Object>> handleForbidden(ForbiddenException ex, WebRequest request) {
+        logger.warn("Refused: {} {}", request.getDescription(false), ex.getMessage());
+        return buildErrorResponse(ex.getMessage(), HttpStatus.FORBIDDEN);
+    }
+
     @ExceptionHandler(ValidationException.class)
     public ResponseEntity<Map<String, Object>> handleValidationException(ValidationException ex, WebRequest request) {
         logger.warn("Validation error: {}", ex.getMessage());
@@ -105,6 +111,18 @@ public class GlobalExceptionHandler {
     }
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleGenericException(Exception ex, WebRequest request) {
+        // Client mistakes that Spring itself raises (wrong method, unknown path, missing parameter,
+        // unreadable or wrongly typed input) keep their 4xx status instead of becoming a 500
+        if (ex instanceof org.springframework.web.ErrorResponse er && er.getStatusCode().is4xxClientError()) {
+            HttpStatus status = HttpStatus.valueOf(er.getStatusCode().value());
+            logger.warn("Client error {}: {}", status.value(), ex.getMessage());
+            return buildErrorResponse(status.getReasonPhrase(), status);
+        }
+        if (ex instanceof org.springframework.http.converter.HttpMessageNotReadableException
+                || ex instanceof org.springframework.beans.TypeMismatchException) {
+            logger.warn("Unreadable request: {}", ex.getMessage());
+            return buildErrorResponse("The request could not be read", HttpStatus.BAD_REQUEST);
+        }
         logger.error("Unexpected error occurred: {}", ex.getMessage(), ex);
         return buildErrorResponse("An unexpected error occurred. Please try again later.", HttpStatus.INTERNAL_SERVER_ERROR);
     }

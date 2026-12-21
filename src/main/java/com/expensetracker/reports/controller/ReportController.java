@@ -21,6 +21,18 @@ public class ReportController {
 
     private static final Logger logger = LoggerFactory.getLogger(ReportController.class);
 
+    /** At most 10 report emails per user per hour. */
+    private static final com.expensetracker.security.RateLimiter EMAIL_LIMIT =
+            new com.expensetracker.security.RateLimiter(10, 60 * 60 * 1000L);
+
+    /** a***@example.com: enough to recognise in logs, not enough to harvest. */
+    static String maskEmail(String email) {
+        if (email == null) return null;
+        int at = email.indexOf('@');
+        if (at <= 0) return "***";
+        return email.charAt(0) + "***" + email.substring(at);
+    }
+
     private final ReportService reportService;
 
     public ReportController(ReportService reportService) {
@@ -179,7 +191,7 @@ public class ReportController {
     @PostMapping("/expenses/email")
     public ResponseEntity<ExportResponse> emailExpensesReport(@RequestBody EmailExportRequest request) {
         logger.info("Email expenses report request - userId: {}, email: {}, startDate: {}, endDate: {}",
-                request.getUserId(), request.getEmail(), request.getStartDate(), request.getEndDate());
+                request.getUserId(), maskEmail(request.getEmail()), request.getStartDate(), request.getEndDate());
 
         request.setExportType(ExportRequest.ExportType.EXPENSES);
         return emailReport(request);
@@ -192,7 +204,7 @@ public class ReportController {
     @PostMapping("/income/email")
     public ResponseEntity<ExportResponse> emailIncomeReport(@RequestBody EmailExportRequest request) {
         logger.info("Email income report request - userId: {}, email: {}, startDate: {}, endDate: {}",
-                request.getUserId(), request.getEmail(), request.getStartDate(), request.getEndDate());
+                request.getUserId(), maskEmail(request.getEmail()), request.getStartDate(), request.getEndDate());
 
         request.setExportType(ExportRequest.ExportType.INCOME);
         return emailReport(request);
@@ -205,7 +217,7 @@ public class ReportController {
     @PostMapping("/all/email")
     public ResponseEntity<ExportResponse> emailAllReport(@RequestBody EmailExportRequest request) {
         logger.info("Email all (expenses + income) report request - userId: {}, email: {}, startDate: {}, endDate: {}",
-                request.getUserId(), request.getEmail(), request.getStartDate(), request.getEndDate());
+                request.getUserId(), maskEmail(request.getEmail()), request.getStartDate(), request.getEndDate());
 
         request.setExportType(ExportRequest.ExportType.BOTH);
         return emailReport(request);
@@ -218,8 +230,16 @@ public class ReportController {
     @PostMapping("/email")
     public ResponseEntity<ExportResponse> emailReport(@RequestBody EmailExportRequest request) {
         logger.info("Generic email report request - userId: {}, email: {}, type: {}, format: {}, startDate: {}, endDate: {}",
-                request.getUserId(), request.getEmail(), request.getExportType(), request.getFormat(),
+                request.getUserId(), maskEmail(request.getEmail()), request.getExportType(), request.getFormat(),
                 request.getStartDate(), request.getEndDate());
+
+        // Reports hold only the sender's own data, but each one is a mail from our account: keep it to a few an hour
+        if (!EMAIL_LIMIT.tryAcquire(com.expensetracker.security.UserScope.requireCurrentUserId())) {
+            ExportResponse limited = new ExportResponse();
+            limited.setSuccess(false);
+            limited.setMessage("Too many report emails. Try again in an hour.");
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(limited);
+        }
 
         ExportResponse response = reportService.generateAndEmailReport(request);
 

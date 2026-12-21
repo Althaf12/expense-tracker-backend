@@ -305,7 +305,7 @@ public class BankStatementImportService {
         try {
             byte[] bytes = file.getBytes();
             org.apache.pdfbox.pdmodel.PDDocument doc =
-                    org.apache.pdfbox.pdmodel.PDDocument.load(bytes, password);
+                    org.apache.pdfbox.Loader.loadPDF(bytes, password);
             doc.close();
         } catch (org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException e) {
             throw new BankStatementProcessingException(

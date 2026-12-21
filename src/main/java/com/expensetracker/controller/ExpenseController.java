@@ -238,6 +238,10 @@ public class ExpenseController {
      *   <li>{@code storePassword}    – {@code true}  → encrypt and save the supplied password to DB (optional, default false)</li>
      * </ul>
      */
+    /** Parsing a PDF is the heaviest thing this app does, so each user gets a bounded number per hour. */
+    private static final com.expensetracker.security.RateLimiter STATEMENT_IMPORTS =
+            new com.expensetracker.security.RateLimiter(20, 60 * 60_000L);
+
     @PostMapping(value = "/import/hdfc", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<?> importHdfcBankStatement(
             @RequestParam("file")                                       MultipartFile file,
@@ -254,6 +258,10 @@ public class ExpenseController {
         }
         if (file == null || file.isEmpty()) {
             throw new BadRequestException("A non-empty PDF file is required");
+        }
+        if (!STATEMENT_IMPORTS.tryAcquire(userId)) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS)
+                    .body(java.util.Map.of("message", "Too many statement imports. Try again in an hour."));
         }
         if (storePassword && (password == null || password.isBlank())) {
             throw new BadRequestException("A password must be provided when storePassword is true");

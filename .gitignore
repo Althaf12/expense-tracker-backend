@@ -31,3 +31,8 @@ build/
 
 ### VS Code ###
 .vscode/
+
+# Local profile holds real credentials
+src/main/resources/application-local.yml
+project-dump.txt
+*.tgz

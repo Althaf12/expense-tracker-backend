@@ -13,6 +13,7 @@ import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -22,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
@@ -35,9 +37,15 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(JwtAuthenticationFilter.class);
 
     private final JwtTokenProvider tokenProvider;
+    private final Set<String> adminUserIds;
 
-    public JwtAuthenticationFilter(JwtTokenProvider tokenProvider) {
+    public JwtAuthenticationFilter(JwtTokenProvider tokenProvider,
+                                   @Value("${app.admin.user-ids:}") String adminUserIds) {
         this.tokenProvider = tokenProvider;
+        this.adminUserIds = Arrays.stream(adminUserIds.split(","))
+                .map(String::trim)
+                .filter(id -> !id.isEmpty())
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     @Override
@@ -72,38 +80,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 String userId = tokenProvider.getUserIdStringFromToken(jwt);
                 String username = tokenProvider.getUsernameFromToken(jwt);
 
-                log.info("Authenticated user: {} (userId: {}) for {} {}", username, userId, method, requestURI);
+                log.debug("Authenticated userId={} for {} {}", userId, method, requestURI);
 
-                // Extract roles/authorities from token claims, if present
+                // Roles never come from the token: auth does not issue them, and trusting a claim
+                // would let any forged or future token grant itself admin. Admins are configured here.
                 Collection<GrantedAuthority> authorities = new ArrayList<>();
-                try {
-                    Claims claims = tokenProvider.getAllClaimsFromToken(jwt);
-                    Object rolesObj = claims.get("roles");
-
-                    if (rolesObj instanceof String) {
-                        String rolesStr = (String) rolesObj;
-                        authorities = Arrays.stream(rolesStr.split(","))
-                                .map(String::trim)
-                                .filter(s -> !s.isEmpty())
-                                .map(r -> r.startsWith("ROLE_") ? r : "ROLE_" + r)
-                                .map(SimpleGrantedAuthority::new)
-                                .collect(Collectors.toList());
-                    } else if (rolesObj instanceof List) {
-                        @SuppressWarnings("unchecked")
-                        List<Object> list = (List<Object>) rolesObj;
-                        authorities = list.stream()
-                                .filter(Objects::nonNull)
-                                .map(Object::toString)
-                                .map(r -> r.startsWith("ROLE_") ? r : "ROLE_" + r)
-                                .map(SimpleGrantedAuthority::new)
-                                .collect(Collectors.toList());
-                    }
-                } catch (Exception ex) {
-                    log.debug("Failed to extract roles from JWT claims, will fall back to default role", ex);
-                }
-
-                if (authorities.isEmpty()) {
-                    authorities = List.of(new SimpleGrantedAuthority("ROLE_USER"));
+                authorities.add(new SimpleGrantedAuthority("ROLE_USER"));
+                if (userId != null && adminUserIds.contains(userId)) {
+                    authorities.add(new SimpleGrantedAuthority("ROLE_ADMIN"));
                 }
 
                 // Use userId as the principal - this matches the user_id in database tables
@@ -145,8 +129,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         log.debug("Found {} cookies in request", cookies.length);
         for (Cookie cookie : cookies) {
-            log.debug("Cookie: {} = {}", cookie.getName(),
-                    cookie.getName().equals(CookieService.ACCESS_TOKEN_COOKIE) ? "[JWT TOKEN]" : cookie.getValue());
+            // Names only: cookie values include the refresh token
+            log.debug("Cookie present: {}", cookie.getName());
             if (CookieService.ACCESS_TOKEN_COOKIE.equals(cookie.getName())) {
                 log.debug("Found access_token cookie");
                 return cookie.getValue();

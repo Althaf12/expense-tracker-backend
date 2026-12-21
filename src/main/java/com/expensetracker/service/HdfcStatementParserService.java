@@ -2,6 +2,7 @@ package com.expensetracker.service;
 
 import com.expensetracker.dto.BankStatementTransactionDTO;
 import com.expensetracker.exception.BankStatementProcessingException;
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.slf4j.Logger;
@@ -100,6 +101,8 @@ public class HdfcStatementParserService {
      * @param password the PDF owner/user password (may be {@code null} or blank for unprotected PDFs)
      * @return {@link StatementParseResult} with transactions (oldest first) and summary closing balance
      */
+    private static final int MAX_PAGES = 50;
+
     public StatementParseResult parseStatement(MultipartFile file, String password) {
         if (file == null || file.isEmpty()) {
             throw new BankStatementProcessingException("Bank statement file must not be empty.");
@@ -110,9 +113,9 @@ public class HdfcStatementParserService {
             PDDocument doc;
             try {
                 if (password != null && !password.isBlank()) {
-                    doc = PDDocument.load(bytes, password);
+                    doc = Loader.loadPDF(bytes, password);
                 } else {
-                    doc = PDDocument.load(bytes);
+                    doc = Loader.loadPDF(bytes);
                 }
             } catch (org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException e) {
                 throw new BankStatementProcessingException(
@@ -120,8 +123,14 @@ public class HdfcStatementParserService {
             }
 
             try {
+                // A bank statement is a few pages; refuse files that would tie up the server
+                if (doc.getNumberOfPages() > MAX_PAGES) {
+                    throw new BankStatementProcessingException(
+                            "The statement has more than " + MAX_PAGES + " pages. Split it and import the parts.");
+                }
                 PDFTextStripper stripper = new PDFTextStripper();
                 stripper.setSortByPosition(true);
+                stripper.setEndPage(MAX_PAGES);
                 String text = stripper.getText(doc);
                 logger.debug("Extracted {} characters from bank statement PDF", text.length());
                 return parseTransactions(text);

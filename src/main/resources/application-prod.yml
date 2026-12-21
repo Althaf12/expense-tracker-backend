@@ -8,7 +8,8 @@ spring:
       approle:
         role-id: ${VAULT_ROLE_ID}
         secret-id: ${VAULT_SECRET_ID}
-      fail-fast: false
+      # Stop instead of starting without secrets (audit L5)
+      fail-fast: true
       kv:
         enabled: true
         backend: secret
@@ -39,6 +40,9 @@ app:
     allowed-origins: ${cors_allowed_origins}
     allow-credentials: true
   allowed-redirect-domains: ${allowed_redirect_domains}
+  admin:
+    # Comma-separated auth user IDs allowed to call /api/admin/**. Empty means nobody.
+    user-ids: ${admin_user_ids:}
 
 spring.mail:
   host: smtp.gmail.com

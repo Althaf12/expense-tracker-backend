@@ -11,6 +11,7 @@ import com.expensetracker.service.UserService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -180,7 +181,10 @@ public class IncomeController {
     @DeleteMapping("/{incomeId}")
     public ResponseEntity<?> deleteIncomeById(@PathVariable Integer incomeId) {
         logger.debug("deleteIncomeById called for incomeId: {}", incomeId);
-        incomeService.deleteIncome(incomeId);
+        String userId = com.expensetracker.security.UserScope.requireCurrentUserId();
+        if (!incomeService.deleteIncome(userId, incomeId)) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("status", "not_found"));
+        }
         logger.info("Income deleted: incomeId={}", incomeId);
         return ResponseEntity.ok(Map.of("status", "success"));
     }

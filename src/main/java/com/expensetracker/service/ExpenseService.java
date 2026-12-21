@@ -295,9 +295,9 @@ public class ExpenseService {
             throw new IllegalArgumentException("expense not found");
         }
         Expense e = opt.get();
-        // verify user matches
-        if (request.getUserId() != null && !request.getUserId().equals(e.getUserId())) {
-            throw new IllegalArgumentException("userId mismatch");
+        // Only the owner may update; userId is always the signed-in user here
+        if (request.getUserId() == null || !request.getUserId().equals(e.getUserId())) {
+            throw new IllegalArgumentException("expense not found");
         }
         if (request.getExpenseName() != null) e.setExpenseName(request.getExpenseName());
         if (request.getExpenseAmount() != null) e.setExpenseAmount(request.getExpenseAmount());
