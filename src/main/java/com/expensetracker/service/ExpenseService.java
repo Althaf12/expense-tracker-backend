@@ -52,6 +52,9 @@ public class ExpenseService {
     private final org.springframework.context.ApplicationEventPublisher events;
     private final com.expensetracker.repository.RecurringPostingRepository postings;
 
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager entityManager;
+
     @Autowired
     public ExpenseService(ExpenseRepository expenseRepository,
                           UserExpenseCategoryService userExpenseCategoryService,
@@ -181,6 +184,45 @@ public class ExpenseService {
         Sort sort = buildExpenseSort(req.getSortBy(), req.getSortDir());
         PageRequest pr = PageRequest.of(page, size, sort);
 
+        Page<Expense> p = expenseRepository.findAll(filterSpec(userId, dateStart, dateEnd, req), pr);
+        List<ExpenseResponse> content = mapToResponses(p.getContent());
+        return new PageImpl<>(content, pr, p.getTotalElements());
+    }
+
+    /**
+     * Total of every expense the same filters match, across all pages: each one net of its
+     * completed adjustments and never below zero, as the analytics totals count it.
+     * Reads only ids and amounts.
+     */
+    public BigDecimal getFilteredTotal(String userId, LocalDate dateStart, LocalDate dateEnd, ExpensePageRequest req) {
+        org.springframework.data.jpa.domain.Specification<Expense> spec = filterSpec(userId, dateStart, dateEnd, req);
+        jakarta.persistence.criteria.CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        jakarta.persistence.criteria.CriteriaQuery<Object[]> q = cb.createQuery(Object[].class);
+        jakarta.persistence.criteria.Root<Expense> root = q.from(Expense.class);
+        q.multiselect(root.get("expensesId"), root.get("expenseAmount"));
+        jakarta.persistence.criteria.Predicate where = spec.toPredicate(root, q, cb);
+        if (where != null) q.where(where);
+        List<Object[]> rows = entityManager.createQuery(q).getResultList();
+
+        Map<Integer, BigDecimal> amounts = new HashMap<>();
+        for (Object[] row : rows) {
+            amounts.put((Integer) row[0], row[1] != null ? (BigDecimal) row[1] : BigDecimal.ZERO);
+        }
+        Map<Integer, BigDecimal> adjustments = new HashMap<>();
+        List<Integer> ids = new ArrayList<>(amounts.keySet());
+        for (int from = 0; from < ids.size(); from += 1000) {
+            adjustments.putAll(getCompletedAdjustmentsMap(ids.subList(from, Math.min(ids.size(), from + 1000))));
+        }
+        BigDecimal total = BigDecimal.ZERO;
+        for (Map.Entry<Integer, BigDecimal> e : amounts.entrySet()) {
+            BigDecimal net = e.getValue().subtract(adjustments.getOrDefault(e.getKey(), BigDecimal.ZERO));
+            total = total.add(net.max(BigDecimal.ZERO));
+        }
+        return total;
+    }
+
+    private org.springframework.data.jpa.domain.Specification<Expense> filterSpec(
+            String userId, LocalDate dateStart, LocalDate dateEnd, ExpensePageRequest req) {
         org.springframework.data.jpa.domain.Specification<Expense> spec =
                 ExpenseSpecification.build(
                         userId, dateStart, dateEnd,
@@ -194,10 +236,7 @@ public class ExpenseService {
         if (req.getFilterHasReceipt() != null) {
             spec = spec.and(ExpenseSpecification.hasReceipt(req.getFilterHasReceipt()));
         }
-
-        Page<Expense> p = expenseRepository.findAll(spec, pr);
-        List<ExpenseResponse> content = mapToResponses(p.getContent());
-        return new PageImpl<>(content, pr, p.getTotalElements());
+        return spec;
     }
 
     /**

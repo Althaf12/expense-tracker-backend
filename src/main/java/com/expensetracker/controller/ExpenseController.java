@@ -68,13 +68,15 @@ public class ExpenseController {
         }
         req.setSize(size);
         var pageResp = expenseService.getFilteredExpenses(req.getUserId(), null, null, req);
+        var total = expenseService.getFilteredTotal(req.getUserId(), null, null, req);
         logger.info("Retrieved {} expenses for userId: {}", pageResp.getTotalElements(), req.getUserId());
         return ResponseEntity.ok(Map.of(
                 "content", pageResp.getContent(),
                 "page", pageResp.getNumber(),
                 "size", pageResp.getSize(),
                 "totalPages", pageResp.getTotalPages(),
-                "totalElements", pageResp.getTotalElements()
+                "totalElements", pageResp.getTotalElements(),
+                "totalAmount", total
         ));
     }
 
@@ -93,6 +95,7 @@ public class ExpenseController {
         LocalDate start = LocalDate.parse(req.getStart());
         LocalDate end   = LocalDate.parse(req.getEnd());
         var pageResp = expenseService.getFilteredExpenses(req.getUserId(), start, end, req);
+        var total = expenseService.getFilteredTotal(req.getUserId(), start, end, req);
         logger.info("Retrieved {} expenses for userId: {} in range {} to {}",
                 pageResp.getTotalElements(), req.getUserId(), start, end);
         return ResponseEntity.ok(Map.of(
@@ -100,7 +103,8 @@ public class ExpenseController {
                 "page", pageResp.getNumber(),
                 "size", pageResp.getSize(),
                 "totalPages", pageResp.getTotalPages(),
-                "totalElements", pageResp.getTotalElements()
+                "totalElements", pageResp.getTotalElements(),
+                "totalAmount", total
         ));
     }
 
@@ -120,6 +124,7 @@ public class ExpenseController {
         LocalDate start = ym.atDay(1);
         LocalDate end   = ym.atEndOfMonth();
         var resp = expenseService.getFilteredExpenses(req.getUserId(), start, end, req);
+        var total = expenseService.getFilteredTotal(req.getUserId(), start, end, req);
         logger.info("Retrieved {} expenses for userId: {} for {}/{}",
                 resp.getTotalElements(), req.getUserId(), req.getYear(), req.getMonth());
         return ResponseEntity.ok(Map.of(
@@ -127,7 +132,8 @@ public class ExpenseController {
                 "page", resp.getNumber(),
                 "size", resp.getSize(),
                 "totalPages", resp.getTotalPages(),
-                "totalElements", resp.getTotalElements()
+                "totalElements", resp.getTotalElements(),
+                "totalAmount", total
         ));
     }
 
@@ -145,6 +151,7 @@ public class ExpenseController {
         LocalDate start = LocalDate.of(req.getYear(), 1, 1);
         LocalDate end   = LocalDate.of(req.getYear(), 12, 31);
         var resp = expenseService.getFilteredExpenses(req.getUserId(), start, end, req);
+        var total = expenseService.getFilteredTotal(req.getUserId(), start, end, req);
         logger.info("Retrieved {} expenses for userId: {} for year {}",
                 resp.getTotalElements(), req.getUserId(), req.getYear());
         return ResponseEntity.ok(Map.of(
@@ -152,7 +159,8 @@ public class ExpenseController {
                 "page", resp.getNumber(),
                 "size", resp.getSize(),
                 "totalPages", resp.getTotalPages(),
-                "totalElements", resp.getTotalElements()
+                "totalElements", resp.getTotalElements(),
+                "totalAmount", total
         ));
     }
 
