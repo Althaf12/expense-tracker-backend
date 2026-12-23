@@ -57,5 +57,10 @@ class ExpenseTotalsApiTest extends ApiTestBase {
 
         Reply none = month(user, day, Map.of("filterTag", "nothing"));
         assertThat(none.body().get("totalAmount").decimalValue()).isEqualByComparingTo("0");
+
+        // the month total (Home page, unfiltered list) counts refunds the same way
+        Reply monthTotal = post(user, "/api/expense/total/month", Map.of("userId", user, "year", day.getYear(), "month", day.getMonthValue()));
+        assertThat(monthTotal.status()).as(monthTotal.text()).isEqualTo(200);
+        assertThat(monthTotal.body().get("totalAmount").decimalValue()).isEqualByComparingTo("2169.00");
     }
 }

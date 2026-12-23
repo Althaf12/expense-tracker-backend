@@ -144,12 +144,10 @@ public class ExpenseService {
         return getExpenseResponsesByUserIdAndDateRange(userId, start, end, page, size);
     }
 
+    /** The month's spending, each expense net of its completed adjustments (refunds, cashback). */
     public BigDecimal getTotalExpenseAmountForMonth(String userId, int year, int month) {
-        List<Expense> expenses = getExpensesByUserIdForMonth(userId, year, month);
-        return expenses.stream()
-                .map(Expense::getExpenseAmount)
-                .filter(Objects::nonNull)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        YearMonth ym = YearMonth.of(year, month);
+        return getFilteredTotal(userId, ym.atDay(1), ym.atEndOfMonth(), new ExpensePageRequest());
     }
 
     public Page<ExpenseResponse> getExpenseResponsesByUserIdForYear(String userId, int year, int page, int size) {
