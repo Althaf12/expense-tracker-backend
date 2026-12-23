@@ -56,30 +56,38 @@ public class BankStatementImportService {
 
     /** Maximum length for expense_name / income.source columns (DB constraint). */
     private static final int MAX_NAME_LENGTH = 100;
+    /** Expense names from a statement keep this many characters (before stars are removed). */
+    private static final int EXPENSE_NAME_LENGTH = 25;
 
     private final HdfcStatementParserService parserService;
     private final UserRepository userRepository;
     private final UserExpenseCategoryRepository categoryRepository;
+    private final CategoryRuleService categoryRules;
     private final ExpenseRepository expenseRepository;
     private final IncomeRepository incomeRepository;
     private final ClosingBalanceService closingBalanceService;
     private final BankStatementPasswordService passwordService;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
     @Autowired
     public BankStatementImportService(HdfcStatementParserService parserService,
                                       UserRepository userRepository,
                                       UserExpenseCategoryRepository categoryRepository,
+                                      CategoryRuleService categoryRules,
                                       ExpenseRepository expenseRepository,
                                       IncomeRepository incomeRepository,
                                       ClosingBalanceService closingBalanceService,
-                                      BankStatementPasswordService passwordService) {
+                                      BankStatementPasswordService passwordService,
+                                      org.springframework.context.ApplicationEventPublisher events) {
         this.parserService        = parserService;
         this.userRepository       = userRepository;
         this.categoryRepository   = categoryRepository;
+        this.categoryRules        = categoryRules;
         this.expenseRepository    = expenseRepository;
         this.incomeRepository     = incomeRepository;
         this.closingBalanceService = closingBalanceService;
         this.passwordService      = passwordService;
+        this.events               = events;
     }
 
     // -----------------------------------------------------------------------
@@ -164,6 +172,7 @@ public class BankStatementImportService {
 
         // ── 6. Import transactions after the match point ─────────────────────
         int expensesAdded = 0;
+        java.util.Set<java.time.YearMonth> changedMonths = new java.util.HashSet<>();
         int incomesAdded  = 0;
         int skippedCount  = 0;
 
@@ -182,8 +191,9 @@ public class BankStatementImportService {
             BigDecimal diff = currClosing.subtract(prevClosing);
 
             if (diff.compareTo(BigDecimal.ZERO) < 0) {
-                saveExpense(userId, resolvedCategoryId, txn, diff.abs());
+                saveExpense(userId, categoryFor(userId, txn.getNarration(), resolvedCategoryId), txn, diff.abs());
                 expensesAdded++;
+                if (txn.getTransactionDate() != null) changedMonths.add(java.time.YearMonth.from(txn.getTransactionDate()));
                 logger.debug("Added expense: amount={}, narration={}", diff.abs(), txn.getNarration());
             } else if (diff.compareTo(BigDecimal.ZERO) > 0) {
                 saveIncome(userId, txn, diff);
@@ -202,6 +212,8 @@ public class BankStatementImportService {
         if (expensesAdded > 0 || incomesAdded > 0) {
             closingBalanceService.recalculate(userId);
         }
+        // Budget alerts run once this import is committed
+        if (!changedMonths.isEmpty()) events.publishEvent(new ExpensesChangedEvent(userId, changedMonths));
 
         // ── 8. Balance reconciliation ────────────────────────────────────────
         String balanceWarning = null;
@@ -389,13 +401,18 @@ public class BankStatementImportService {
     }
 
     /** Persists a withdrawal transaction as an {@link Expense}. */
+    /** The category a rule gives this narration, else the category the import would have used anyway. */
+    public Integer categoryFor(String userId, String narration, Integer fallbackCategoryId) {
+        return categoryRules.match(userId, narration).map(m -> m.categoryId()).orElse(fallbackCategoryId);
+    }
+
     private void saveExpense(String userId,
                              Integer categoryId,
                              BankStatementTransactionDTO txn,
                              BigDecimal amount) {
         Expense expense = new Expense();
         expense.setUserId(userId);
-        expense.setExpenseName(truncate(txn.getNarration(), MAX_NAME_LENGTH));
+        expense.setExpenseName(expenseNameFor(txn.getNarration()));
         expense.setExpenseAmount(amount);
         expense.setUserExpenseCategoryId(categoryId);
         expense.setExpenseDate(txn.getTransactionDate());
@@ -417,6 +434,17 @@ public class BankStatementImportService {
         income.setYear(date.getYear());
         income.setLastUpdateTmstp(LocalDateTime.now());
         incomeRepository.save(income);
+    }
+
+    /**
+     * The expense name for a statement line: its first 25 characters, then every '*' removed (banks mask
+     * account numbers with them), trimmed. Category rules still match the full narration.
+     */
+    static String expenseNameFor(String narration) {
+        if (narration == null || narration.isBlank()) return "Bank Statement Import";
+        String text = narration.strip();
+        String name = text.substring(0, Math.min(text.length(), EXPENSE_NAME_LENGTH)).replace("*", "").strip();
+        return name.isEmpty() ? "Bank Statement Import" : name;
     }
 
     /**

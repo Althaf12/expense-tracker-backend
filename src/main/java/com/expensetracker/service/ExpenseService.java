@@ -47,16 +47,28 @@ public class ExpenseService {
     private final UserExpenseCategoryService userExpenseCategoryService;
     private final ExpenseAdjustmentRepository adjustmentRepository;
     private final ClosingBalanceService closingBalanceService;
+    private final TagService tagService;
+    private final ReceiptService receiptService;
+    private final org.springframework.context.ApplicationEventPublisher events;
+    private final com.expensetracker.repository.RecurringPostingRepository postings;
 
     @Autowired
     public ExpenseService(ExpenseRepository expenseRepository,
                           UserExpenseCategoryService userExpenseCategoryService,
                           ExpenseAdjustmentRepository adjustmentRepository,
-                          ClosingBalanceService closingBalanceService) {
+                          ClosingBalanceService closingBalanceService,
+                          TagService tagService,
+                          ReceiptService receiptService,
+                          org.springframework.context.ApplicationEventPublisher events,
+                          com.expensetracker.repository.RecurringPostingRepository postings) {
         this.expenseRepository = expenseRepository;
         this.userExpenseCategoryService = userExpenseCategoryService;
         this.adjustmentRepository = adjustmentRepository;
         this.closingBalanceService = closingBalanceService;
+        this.tagService = tagService;
+        this.receiptService = receiptService;
+        this.events = events;
+        this.postings = postings;
     }
 
     public List<Expense> getExpensesByUserId(String userId) {
@@ -176,6 +188,13 @@ public class ExpenseService {
                         req.getFilterAmountOp(), req.getFilterAmountValue(),
                         req.getFilterDateType(), req.getFilterDateValue());
 
+        if (req.getFilterTag() != null && !req.getFilterTag().isBlank()) {
+            spec = spec.and(ExpenseSpecification.hasTag(req.getFilterTag()));
+        }
+        if (req.getFilterHasReceipt() != null) {
+            spec = spec.and(ExpenseSpecification.hasReceipt(req.getFilterHasReceipt()));
+        }
+
         Page<Expense> p = expenseRepository.findAll(spec, pr);
         List<ExpenseResponse> content = mapToResponses(p.getContent());
         return new PageImpl<>(content, pr, p.getTotalElements());
@@ -218,6 +237,9 @@ public class ExpenseService {
 
         // Batch fetch completed adjustments for all expenses
         Map<Integer, BigDecimal> adjustmentsMap = getCompletedAdjustmentsMap(expenseIds);
+        Map<Integer, List<String>> tagsMap = tagService.tagsFor(expenseIds);
+        Map<Integer, Integer> receiptCounts = receiptService.countsFor(expenseIds);
+        Set<Integer> recurringIds = new HashSet<>(postings.postedAmong(expenseIds));
 
         List<ExpenseResponse> resp = new ArrayList<>();
         for (Expense e : list) {
@@ -244,6 +266,10 @@ public class ExpenseService {
             BigDecimal expAmt = e.getExpenseAmount() != null ? e.getExpenseAmount() : BigDecimal.ZERO;
             BigDecimal netAmount = expAmt.subtract(totalAdj);
             r.setNetExpenseAmount(netAmount.max(BigDecimal.ZERO)); // Net amount cannot be negative
+
+            r.setTags(new ArrayList<>(tagsMap.getOrDefault(e.getExpensesId(), List.of())));
+            r.setReceiptCount(receiptCounts.getOrDefault(e.getExpensesId(), 0));
+            r.setRecurring(recurringIds.contains(e.getExpensesId()));
 
             resp.add(r);
         }
@@ -278,6 +304,9 @@ public class ExpenseService {
         e.setLastUpdateTmstp(LocalDateTime.now());
         Expense saved = expenseRepository.save(e);
         closingBalanceService.recalculate(request.getUserId());
+        if (saved.getExpenseDate() != null) {
+            events.publishEvent(new ExpensesChangedEvent(saved.getUserId(), Set.of(YearMonth.from(saved.getExpenseDate()))));
+        }
         return saved;
     }
 
@@ -299,6 +328,8 @@ public class ExpenseService {
         if (request.getUserId() == null || !request.getUserId().equals(e.getUserId())) {
             throw new IllegalArgumentException("expense not found");
         }
+        Set<YearMonth> months = new HashSet<>();
+        if (e.getExpenseDate() != null) months.add(YearMonth.from(e.getExpenseDate()));
         if (request.getExpenseName() != null) e.setExpenseName(request.getExpenseName());
         if (request.getExpenseAmount() != null) e.setExpenseAmount(request.getExpenseAmount());
         if (request.getUserExpenseCategoryId() != null) e.setUserExpenseCategoryId(request.getUserExpenseCategoryId());
@@ -307,6 +338,8 @@ public class ExpenseService {
         logger.info("Updated expense {} for userId: {}", request.getExpensesId(), e.getUserId());
         Expense saved = expenseRepository.save(e);
         closingBalanceService.recalculate(e.getUserId());
+        if (saved.getExpenseDate() != null) months.add(YearMonth.from(saved.getExpenseDate()));
+        if (!months.isEmpty()) events.publishEvent(new ExpensesChangedEvent(saved.getUserId(), months));
         return saved;
     }
 

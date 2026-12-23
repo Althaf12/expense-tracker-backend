@@ -84,6 +84,29 @@ public final class ExpenseSpecification {
      * Filters by category name using a correlated subquery so that the main
      * query's row count is never inflated.
      */
+    /** Expenses carrying the tag, case ignored. */
+    public static Specification<Expense> hasTag(String tag) {
+        return (root, query, cb) -> {
+            Subquery<Integer> sub = query.subquery(Integer.class);
+            Root<com.expensetracker.model.ExpenseTag> link = sub.from(com.expensetracker.model.ExpenseTag.class);
+            Root<com.expensetracker.model.Tag> t = sub.from(com.expensetracker.model.Tag.class);
+            sub.select(link.get("expensesId")).where(
+                    cb.equal(link.get("tagId"), t.get("tagId")),
+                    cb.equal(cb.lower(t.get("name")), tag.trim().replaceAll("\\s+", " ").toLowerCase()));
+            return root.get("expensesId").in(sub);
+        };
+    }
+
+    /** With a receipt when {@code has} is true, without one when false. */
+    public static Specification<Expense> hasReceipt(boolean has) {
+        return (root, query, cb) -> {
+            Subquery<Integer> sub = query.subquery(Integer.class);
+            Root<com.expensetracker.model.ExpenseReceipt> r = sub.from(com.expensetracker.model.ExpenseReceipt.class);
+            sub.select(r.get("expensesId"));
+            return has ? root.get("expensesId").in(sub) : cb.not(root.get("expensesId").in(sub));
+        };
+    }
+
     private static Specification<Expense> categoryNameContains(String categoryName) {
         return (root, query, cb) -> {
             Subquery<Integer> sub = query.subquery(Integer.class);

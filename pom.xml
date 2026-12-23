@@ -82,6 +82,22 @@
             <artifactId>spring-boot-starter-mail</artifactId>
         </dependency>
         <!-- Spring Security Test -->
+        <!-- Schema changes. V1 is the hand-made schema, baselined (not run) on the server -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-flyway</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-mysql</artifactId>
+        </dependency>
+        <!-- A throwaway MariaDB 10.11 for tests; never the shared server -->
+        <dependency>
+            <groupId>ch.vorburger.mariaDB4j</groupId>
+            <artifactId>mariaDB4j</artifactId>
+            <version>3.1.0</version>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.springframework.security</groupId>
             <artifactId>spring-security-test</artifactId>

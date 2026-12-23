@@ -36,18 +36,24 @@ public class ExpenseController {
     private final UserService userService;
     private final UserExpenseCategoryService userExpenseCategoryService;
     private final BankStatementImportService bankStatementImportService;
+    private final com.expensetracker.service.CategoryRuleService categoryRuleService;
+    private final com.expensetracker.service.TagService tagService;
 
     @Autowired
     public ExpenseController(ExpenseService expenseService,
                              RequestValidator requestValidator,
                              UserService userService,
                              UserExpenseCategoryService userExpenseCategoryService,
-                             BankStatementImportService bankStatementImportService) {
+                             BankStatementImportService bankStatementImportService,
+                             com.expensetracker.service.CategoryRuleService categoryRuleService,
+                             com.expensetracker.service.TagService tagService) {
         this.expenseService = expenseService;
         this.requestValidator = requestValidator;
         this.userService = userService;
         this.userExpenseCategoryService = userExpenseCategoryService;
         this.bankStatementImportService = bankStatementImportService;
+        this.categoryRuleService = categoryRuleService;
+        this.tagService = tagService;
     }
 
     @PostMapping("/all")
@@ -186,9 +192,12 @@ public class ExpenseController {
             throw new ExpenseCategoryNotFoundException(request.getUserExpenseCategoryId());
         }
 
-        expenseService.addExpense(request);
+        // Checked before saving, so bad tags never leave a half-added expense
+        java.util.List<String> tags = com.expensetracker.service.TagService.tidy(request.getTags());
+        com.expensetracker.model.Expense saved = expenseService.addExpense(request);
+        if (!tags.isEmpty()) tagService.setTags(saved.getUserId(), saved.getExpensesId(), tags);
         logger.info("Expense added successfully for userId: {}", request.getUserId());
-        return ResponseEntity.ok(Map.of("status", "success"));
+        return ResponseEntity.ok(Map.of("status", "success", "expensesId", saved.getExpensesId()));
     }
 
     @PostMapping("/delete")
@@ -221,9 +230,21 @@ public class ExpenseController {
             throw new UserNotFoundException(request.getUserId());
         }
 
-        expenseService.updateExpense(request);
+        // The category before the change, to learn a rule when the user moves the expense
+        Integer previousCategory = request.getExpensesId() == null ? null : expenseService.findById(request.getExpensesId())
+                .filter(e -> e.getUserId().equals(request.getUserId()))
+                .map(com.expensetracker.model.Expense::getUserExpenseCategoryId).orElse(null);
+        java.util.List<String> tags = request.getTags() == null ? null : com.expensetracker.service.TagService.tidy(request.getTags());
+        com.expensetracker.model.Expense saved = expenseService.updateExpense(request);
+        if (tags != null) tagService.setTags(saved.getUserId(), saved.getExpensesId(), tags);
         logger.info("Expense updated successfully: expenseId={}", request.getExpensesId());
-        return ResponseEntity.ok(Map.of("status", "success"));
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("status", "success");
+        if (previousCategory != null && !previousCategory.equals(saved.getUserExpenseCategoryId())) {
+            categoryRuleService.learn(saved.getUserId(), saved.getExpenseName(), saved.getUserExpenseCategoryId())
+                    .ifPresent(rule -> body.put("learnedRule", rule));
+        }
+        return ResponseEntity.ok(body);
     }
 
     /**

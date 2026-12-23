@@ -52,6 +52,11 @@ public class UserPreferencesService {
         if (incomeMonth != null) incomeMonth = incomeMonth.trim().toUpperCase();
         String showHideInfo = prefs.getShowHideInfo();
         if (showHideInfo != null) showHideInfo = showHideInfo.trim().toUpperCase();
+        String budgetEmail = prefs.getBudgetEmail();
+        if (budgetEmail != null) budgetEmail = budgetEmail.trim().toUpperCase();
+        if (budgetEmail != null && !budgetEmail.isBlank() && !budgetEmail.equals("Y") && !budgetEmail.equals("N")) {
+            throw new IllegalArgumentException("budgetEmail must be Y or N");
+        }
 
         Optional<UserPreferences> existingOpt = userPreferencesRepository.findByUserId(userId);
         UserPreferences entity;
@@ -139,6 +144,8 @@ public class UserPreferencesService {
 
         }
 
+        // Budget warning emails: only changed when sent, so older clients leave it as it is
+        if (budgetEmail != null && !budgetEmail.isBlank()) entity.setBudgetEmail(budgetEmail);
         entity.setLastUpdateTmstp(LocalDateTime.now());
         try {
             logger.info("Saving preferences for userId: {}", userId);

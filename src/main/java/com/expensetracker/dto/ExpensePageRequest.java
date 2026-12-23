@@ -87,5 +87,11 @@ public class ExpensePageRequest {
      * </ul>
      */
     private String filterDateValue;
+
+    /** Exact tag name, case ignored. */
+    private String filterTag;
+
+    /** true: only expenses with a receipt; false: only those without. */
+    private Boolean filterHasReceipt;
 }
 

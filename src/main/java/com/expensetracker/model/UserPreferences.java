@@ -43,6 +43,10 @@ public class UserPreferences {
     @Column(name = "show_hide_info", length = 1)
     private String showHideInfo; // S or H
 
+    /** Y: email when a budget reaches 80% or 100% in a month. N: in the app only. */
+    @Column(name = "budget_email", length = 1, nullable = false)
+    private String budgetEmail = "Y";
+
     /**
      * AES-encrypted bank statement PDF password.
      * Null when the user has not stored a password.

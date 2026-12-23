@@ -17,4 +17,6 @@ public class ExpenseRequest {
     private BigDecimal expenseAmount;
     private Integer userExpenseCategoryId;
     private LocalDate expenseDate;
+    /** Tag names. Null leaves the tags as they are; an empty list removes them. */
+    private java.util.List<String> tags;
 }

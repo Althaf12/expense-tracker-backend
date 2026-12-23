@@ -28,4 +28,10 @@ public class ExpenseResponse {
 
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd")
     private LocalDate expenseDate;
+
+    /** Tag names, alphabetical. */
+    private java.util.List<String> tags = new java.util.ArrayList<>();
+    private int receiptCount;
+    /** True when a recurring expense posted it. */
+    private boolean recurring;
 }
