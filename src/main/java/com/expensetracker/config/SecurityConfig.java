@@ -50,6 +50,8 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                 // Allow preflight OPTIONS requests without authentication
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                // Account closing, called by the auth service: the controller checks its own kind of token
+                .requestMatchers(HttpMethod.POST, "/api/internal/account/*").permitAll()
                 // Health check endpoint (if any)
                 .requestMatchers("/actuator/health").permitAll()
                 // Admin maintenance endpoints: only user IDs listed in app.admin.user-ids

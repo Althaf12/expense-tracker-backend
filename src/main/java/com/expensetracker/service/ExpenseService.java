@@ -398,11 +398,4 @@ public class ExpenseService {
         closingBalanceService.recalculate(userId);
         return true;
     }
-
-    @CacheEvict(allEntries = true)
-    public void deleteAllByUserId(String userId) {
-        if (userId == null) return;
-        logger.info("Deleting all expenses for userId: {}", userId);
-        expenseRepository.deleteByUserId(userId);
-    }
 }

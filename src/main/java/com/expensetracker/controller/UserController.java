@@ -6,8 +6,6 @@ import com.expensetracker.exception.BadRequestException;
 import com.expensetracker.exception.UserNotFoundException;
 import com.expensetracker.model.User;
 import com.expensetracker.service.UserService;
-import com.expensetracker.service.ExpenseService;
-import com.expensetracker.service.IncomeService;
 import com.expensetracker.service.UserExpenseCategoryService;
 import com.expensetracker.service.UserPreferencesService;
 import com.expensetracker.admin.service.PlannedExpensesService;
@@ -29,8 +27,6 @@ public class UserController {
     private static final Logger logger = LoggerFactory.getLogger(UserController.class);
 
     private final UserService userService;
-    private final ExpenseService expenseService;
-    private final IncomeService incomeService;
     private final UserExpenseCategoryService userExpenseCategoryService;
     private final UserPreferencesService userPreferencesService;
     private final PlannedExpensesService plannedExpensesService;
@@ -38,15 +34,11 @@ public class UserController {
 
     @Autowired
     public UserController(UserService userService,
-                          ExpenseService expenseService,
-                          IncomeService incomeService,
                           UserExpenseCategoryService userExpenseCategoryService,
                           UserPreferencesService userPreferencesService,
                           @Qualifier("adminPlannedExpensesService") PlannedExpensesService plannedExpensesService,
                           MonthlyBalanceService monthlyBalanceService) {
         this.userService = userService;
-        this.expenseService = expenseService;
-        this.incomeService = incomeService;
         this.userExpenseCategoryService = userExpenseCategoryService;
         this.userPreferencesService = userPreferencesService;
         this.plannedExpensesService = plannedExpensesService;
@@ -123,25 +115,6 @@ public class UserController {
         }
         userService.updateLastSeenAt(userId.trim());
         logger.info("User logged out: {}", userId);
-        return ResponseEntity.ok(Map.of("status", "success"));
-    }
-
-    @DeleteMapping("/{userId}")
-    public ResponseEntity<?> deleteUser(@PathVariable String userId) {
-        if (userId == null || userId.isBlank()) {
-            logger.warn("deleteUser called with empty userId");
-            throw new BadRequestException("userId is required");
-        }
-        var optUser = userService.findById(userId);
-        if (optUser.isEmpty()) {
-            logger.warn("deleteUser called for non-existing userId={}", userId);
-            throw new UserNotFoundException(userId);
-        }
-        expenseService.deleteAllByUserId(userId);
-        incomeService.deleteAllByUserId(userId);
-        userExpenseCategoryService.deleteAll(userId);
-        userService.deleteUser(userId);
-        logger.info("Deleted user and related data for userId={}", userId);
         return ResponseEntity.ok(Map.of("status", "success"));
     }
 

@@ -2,6 +2,7 @@ package com.expensetracker.admin.controller;
 
 import com.expensetracker.model.User;
 import com.expensetracker.repository.UserRepository;
+import com.expensetracker.service.AccountService;
 import com.expensetracker.service.CurrentBalanceUpdateService;
 import com.expensetracker.service.IncomeEstimatesService;
 import com.expensetracker.service.ReminderEmailService;
@@ -126,6 +127,7 @@ public class AdminSchedulerController {
         int failed = 0;
 
         for (User user : allUsers) {
+            if (AccountService.CLOSING.equals(user.getStatus())) continue;
             if (user.getEmail() == null || user.getEmail().isBlank()) {
                 logger.warn("Skipping reminder email for userId={} because no email is configured", user.getUserId());
                 failed++;

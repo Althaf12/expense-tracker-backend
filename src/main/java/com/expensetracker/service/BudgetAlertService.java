@@ -71,7 +71,8 @@ public class BudgetAlertService {
         Optional<UserPreferences> prefs = preferences.findByUserId(userId);
         boolean emailOn = prefs.map(p -> !"N".equalsIgnoreCase(p.getBudgetEmail())).orElse(true);
         String currency = prefs.map(UserPreferences::getCurrencyCode).orElse("INR");
-        String email = users.findById(userId).map(User::getEmail).orElse(null);
+        String email = users.findById(userId)
+                .filter(u -> !AccountService.CLOSING.equals(u.getStatus())).map(User::getEmail).orElse(null);
 
         for (BudgetItem item : budgetService.month(userId, month).items()) {
             Budget budget = byCategory.get(item.categoryId());

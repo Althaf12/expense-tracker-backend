@@ -148,11 +148,4 @@ public class IncomeService {
         closingBalanceService.recalculate(userId);
         return true;
     }
-
-    @CacheEvict(allEntries = true)
-    public void deleteAllByUserId(String userId) {
-        if (userId == null) return;
-        logger.info("Deleting all incomes for userId: {}", userId);
-        incomeRepository.deleteByUserId(userId);
-    }
 }

@@ -2,6 +2,7 @@ package com.expensetracker.scheduler;
 
 import com.expensetracker.model.User;
 import com.expensetracker.repository.UserRepository;
+import com.expensetracker.service.AccountService;
 import com.expensetracker.service.ReminderEmailService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,6 +51,7 @@ public class ReminderEmailScheduler {
         int failed = 0;
 
         for (User user : allUsers) {
+            if (AccountService.CLOSING.equals(user.getStatus())) continue;
             if (user.getEmail() == null || user.getEmail().isBlank()) {
                 logger.warn("Skipping month-end reminder for userId={} because no email is configured", user.getUserId());
                 failed++;
