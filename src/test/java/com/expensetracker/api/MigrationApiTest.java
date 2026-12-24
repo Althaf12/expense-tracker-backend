@@ -25,6 +25,14 @@ class MigrationApiTest extends ApiTestBase {
     }
 
     @Test
+    void v3IndexesExpensesByUserThenDate() {
+        List<String> columns = jdbc.queryForList(
+                "SELECT column_name FROM information_schema.statistics WHERE table_schema = DATABASE() "
+                        + "AND table_name = 'expenses' AND index_name = 'expenses_user_date' ORDER BY seq_in_index", String.class);
+        assertThat(columns).containsExactly("user_id", "expense_date");
+    }
+
+    @Test
     void budgetEmailDefaultsToYAndCanBeTurnedOff() throws Exception {
         String user = signedIn();
         assertThat(get(user, "/api/user/preferences/" + user).body().get("budgetEmail").asString()).isEqualTo("Y");
