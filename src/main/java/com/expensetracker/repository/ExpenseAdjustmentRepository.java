@@ -54,6 +54,15 @@ public interface ExpenseAdjustmentRepository extends JpaRepository<ExpenseAdjust
     @Query("SELECT ea FROM ExpenseAdjustment ea WHERE ea.expensesId IN :expenseIds AND ea.status = 'COMPLETED'")
     List<ExpenseAdjustment> findCompletedAdjustmentsForExpenses(@Param("expenseIds") List<Integer> expenseIds);
 
+    /** Expense id and its completed adjustments added up, for the user's expenses dated in the range. */
+    @Query("SELECT ea.expensesId, SUM(ea.adjustmentAmount) FROM ExpenseAdjustment ea, Expense e " +
+           "WHERE e.expensesId = ea.expensesId AND ea.status = 'COMPLETED' " +
+           "AND e.userId = :userId AND e.expenseDate BETWEEN :start AND :end GROUP BY ea.expensesId")
+    List<Object[]> sumCompletedByExpense(
+            @Param("userId") String userId,
+            @Param("start") LocalDate start,
+            @Param("end") LocalDate end);
+
     void deleteByUserId(String userId);
 
     void deleteByExpensesId(Integer expensesId);
