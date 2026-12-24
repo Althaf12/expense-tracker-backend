@@ -1,5 +1,6 @@
 package com.expensetracker.service;
 
+import com.expensetracker.dto.AnalyticsRecords;
 import com.expensetracker.dto.AnalyticsSummary;
 import com.expensetracker.dto.CategoryAnalyticsSummary;
 import com.expensetracker.dto.ExpenseResponse;
@@ -11,10 +12,12 @@ import com.expensetracker.model.UserPreferences;
 import com.expensetracker.repository.ExpenseAdjustmentRepository;
 import com.expensetracker.repository.ExpenseRepository;
 import com.expensetracker.repository.IncomeRepository;
+import com.expensetracker.repository.UserExpenseCategoryRepository;
 import com.expensetracker.util.Constants;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -46,18 +49,21 @@ public class AnalyticsService {
     private final UserExpenseCategoryService userExpenseCategoryService;
     private final ExpenseAdjustmentRepository adjustmentRepository;
     private final UserPreferencesService userPreferencesService;
+    private final UserExpenseCategoryRepository categoryRepository;
 
     @Autowired
     public AnalyticsService(ExpenseRepository expenseRepository,
                             IncomeRepository incomeRepository,
                             UserExpenseCategoryService userExpenseCategoryService,
                             ExpenseAdjustmentRepository adjustmentRepository,
-                            UserPreferencesService userPreferencesService) {
+                            UserPreferencesService userPreferencesService,
+                            UserExpenseCategoryRepository categoryRepository) {
         this.expenseRepository = expenseRepository;
         this.incomeRepository = incomeRepository;
         this.userExpenseCategoryService = userExpenseCategoryService;
         this.adjustmentRepository = adjustmentRepository;
         this.userPreferencesService = userPreferencesService;
+        this.categoryRepository = categoryRepository;
     }
 
     // ==================== INNER RESULT WRAPPER ====================
@@ -200,6 +206,45 @@ public class AnalyticsService {
         LocalDate[] incomeRange = resolveIncomeRangeForMonth(userId, year, month);
         String pref = getIncomePreference(userId);
         return buildAnalyticsSummary(userId, expenseStart, expenseEnd, incomeRange[0], incomeRange[1], pref);
+    }
+
+    // ==================== ANALYTICS PAGE ====================
+
+    /**
+     * Every expense dated in the range and every income that counts for a month in it, as short rows.
+     * With preference P, income received the month before the range is included too.
+     * Four small queries, whatever the size of the range.
+     */
+    public AnalyticsRecords getRecords(String userId, LocalDate start, LocalDate end) {
+        List<Object[]> rows = expenseRepository.findAnalyticsRows(userId, start, end,
+                PageRequest.of(0, Constants.MAX_ANALYTICS_RECORDS + 1));
+        boolean truncated = rows.size() > Constants.MAX_ANALYTICS_RECORDS;
+        if (truncated) rows = rows.subList(0, Constants.MAX_ANALYTICS_RECORDS);
+
+        Map<Integer, BigDecimal> adjusted = new HashMap<>();
+        for (Object[] row : adjustmentRepository.sumCompletedByExpense(userId, start, end)) {
+            adjusted.put((Integer) row[0], (BigDecimal) row[1]);
+        }
+        Map<Integer, String> categories = new HashMap<>();
+        for (UserExpenseCategory c : categoryRepository.findByUserIdOrderByUserExpenseCategoryName(userId)) {
+            categories.put(c.getUserExpenseCategoryId(), c.getUserExpenseCategoryName());
+        }
+
+        List<AnalyticsRecords.Spent> expenses = new ArrayList<>(rows.size());
+        for (Object[] row : rows) {
+            Integer id = (Integer) row[0];
+            String name = (String) row[2];
+            BigDecimal amount = row[4] == null ? BigDecimal.ZERO : (BigDecimal) row[4];
+            expenses.add(new AnalyticsRecords.Spent(id, (LocalDate) row[1], name, MerchantKeys.of(name).orElse(null),
+                    categories.getOrDefault((Integer) row[3], "Uncategorized"),
+                    amount.subtract(adjusted.getOrDefault(id, BigDecimal.ZERO)).max(BigDecimal.ZERO)));
+        }
+
+        String preference = getIncomePreference(userId);
+        LocalDate incomeStart = "P".equals(preference) ? start.withDayOfMonth(1).minusMonths(1) : start;
+        List<AnalyticsRecords.Received> incomes = fetchIncomesRaw(userId, incomeStart, end).stream()
+                .map(i -> new AnalyticsRecords.Received(i.getReceivedDate(), i.getSource(), i.getAmount())).toList();
+        return new AnalyticsRecords(preference, truncated, expenses, incomes);
     }
 
     // ==================== CATEGORY SUMMARY ENDPOINTS ====================

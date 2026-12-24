@@ -1,15 +1,18 @@
 package com.expensetracker.controller;
 
+import com.expensetracker.dto.AnalyticsRecords;
 import com.expensetracker.dto.AnalyticsSummary;
 import com.expensetracker.dto.CategoryAnalyticsSummary;
 import com.expensetracker.dto.ExpenseResponse;
 import com.expensetracker.exception.BadRequestException;
+import com.expensetracker.security.UserScope;
 import com.expensetracker.service.AnalyticsService;
 import com.expensetracker.service.AnalyticsService.IncomeResult;
 import com.expensetracker.util.Constants;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -37,12 +40,31 @@ public class AnalyticsController {
 
     private static final Logger logger = LoggerFactory.getLogger(AnalyticsController.class);
     private static final int MAX_DATE_RANGE_YEARS = 5; // Maximum 5 years of data
+    private static final int MAX_RECORDS_YEARS = 11; // Five years, the five before them to compare with, and some months
 
     private final AnalyticsService analyticsService;
 
     @Autowired
     public AnalyticsController(AnalyticsService analyticsService) {
         this.analyticsService = analyticsService;
+    }
+
+    // ==================== ANALYTICS PAGE ====================
+
+    /**
+     * The signed-in user's expenses and incomes as short rows, for the analytics page.
+     * GET /api/analytics/records?start=YYYY-MM-DD&end=YYYY-MM-DD
+     */
+    @GetMapping("/records")
+    public AnalyticsRecords getRecords(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate start,
+                                       @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate end) {
+        if (start.isAfter(end)) {
+            throw new BadRequestException("start date must be before or equal to end date");
+        }
+        if (start.plusYears(MAX_RECORDS_YEARS).isBefore(end)) {
+            throw new BadRequestException("Date range cannot exceed " + MAX_RECORDS_YEARS + " years");
+        }
+        return analyticsService.getRecords(UserScope.requireCurrentUserId(), start, end);
     }
 
     // ==================== EXPENSE ENDPOINTS ====================
