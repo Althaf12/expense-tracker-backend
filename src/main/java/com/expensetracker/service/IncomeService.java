@@ -4,6 +4,10 @@ import com.expensetracker.dto.IncomePageRequest;
 import com.expensetracker.model.Income;
 import com.expensetracker.repository.IncomeRepository;
 import com.expensetracker.specification.IncomeSpecification;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Root;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,8 +18,10 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
@@ -29,13 +35,16 @@ public class IncomeService {
 
     private final IncomeRepository incomeRepository;
     private final ClosingBalanceService closingBalanceService;
+    private final EntityManager entityManager;
     // use centralized constants for allowed page sizes
 
     @Autowired
     public IncomeService(IncomeRepository incomeRepository,
-                         ClosingBalanceService closingBalanceService) {
+                         ClosingBalanceService closingBalanceService,
+                         EntityManager entityManager) {
         this.incomeRepository = incomeRepository;
         this.closingBalanceService = closingBalanceService;
+        this.entityManager = entityManager;
     }
 
     @CacheEvict(allEntries = true)
@@ -103,15 +112,27 @@ public class IncomeService {
         Sort sort = buildIncomeSort(req.getSortBy(), req.getSortDir());
         PageRequest pr = PageRequest.of(page, size, sort);
 
-        org.springframework.data.jpa.domain.Specification<Income> spec =
-                IncomeSpecification.build(
-                        userId, dateStart, dateEnd,
-                        req.getFilterSource(),
-                        req.getFilterAmountOp(), req.getFilterAmountValue(),
-                        req.getFilterDateType(), req.getFilterDateValue());
-
-        Page<Income> p = incomeRepository.findAll(spec, pr);
+        Page<Income> p = incomeRepository.findAll(filterSpec(userId, dateStart, dateEnd, req), pr);
         return new PageImpl<>(p.getContent(), pr, p.getTotalElements());
+    }
+
+    /** Total of every income the same filters match, across all pages. The database adds it up. */
+    public BigDecimal getFilteredTotal(String userId, LocalDate dateStart, LocalDate dateEnd, IncomePageRequest req) {
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<BigDecimal> q = cb.createQuery(BigDecimal.class);
+        Root<Income> root = q.from(Income.class);
+        q.select(cb.sum(root.<BigDecimal>get("amount")));
+        q.where(filterSpec(userId, dateStart, dateEnd, req).toPredicate(root, q, cb));
+        BigDecimal total = entityManager.createQuery(q).getSingleResult();
+        return total != null ? total : BigDecimal.ZERO;
+    }
+
+    private Specification<Income> filterSpec(String userId, LocalDate dateStart, LocalDate dateEnd, IncomePageRequest req) {
+        return IncomeSpecification.build(
+                userId, dateStart, dateEnd,
+                req.getFilterSource(),
+                req.getFilterAmountOp(), req.getFilterAmountValue(),
+                req.getFilterDateType(), req.getFilterDateValue());
     }
 
     /**

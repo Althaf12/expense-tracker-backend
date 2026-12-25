@@ -128,7 +128,7 @@ public class AnalyticsService {
 
     /**
      * Get all incomes for a user within a date range, respecting the income month preference.
-     * If preference is P, the income start date is shifted one month earlier.
+     * If preference is P, the incomes of the month before each month in the range are returned.
      */
     public IncomeResult getAllIncomesForRange(String userId, LocalDate start, LocalDate end) {
         logger.debug("Fetching all incomes for userId: {} (range {}-{}), resolving preference", userId, start, end);
@@ -482,13 +482,15 @@ public class AnalyticsService {
      * Resolve the income date range for a range-based query.
      * <ul>
      *   <li>C: income range = [start, end] (unchanged)</li>
-     *   <li>P: income range = [first day of month before start, end]</li>
+     *   <li>P: income range = the whole months one month earlier, from the month before start
+     *       to the month before end, as the month and year queries count it</li>
      * </ul>
      */
     public LocalDate[] resolveIncomeRangeForRange(String userId, LocalDate start, LocalDate end) {
         if ("P".equalsIgnoreCase(getIncomePreference(userId))) {
-            LocalDate adjustedStart = start.withDayOfMonth(1).minusMonths(1);
-            return new LocalDate[]{adjustedStart, end};
+            return new LocalDate[]{
+                    YearMonth.from(start).minusMonths(1).atDay(1),
+                    YearMonth.from(end).minusMonths(1).atEndOfMonth()};
         }
         return new LocalDate[]{start, end};
     }
