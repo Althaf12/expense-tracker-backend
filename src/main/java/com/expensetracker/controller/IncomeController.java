@@ -91,13 +91,15 @@ public class IncomeController {
         }
 
         var pageResp = incomeService.getFilteredIncomes(req.getUserId(), start, end, req);
+        var total = incomeService.getFilteredTotal(req.getUserId(), start, end, req);
         logger.info("Retrieved {} incomes for userId: {} in range", pageResp.getTotalElements(), req.getUserId());
         return ResponseEntity.ok(Map.of(
                 "content", pageResp.getContent(),
                 "page", pageResp.getNumber(),
                 "size", pageResp.getSize(),
                 "totalPages", pageResp.getTotalPages(),
-                "totalElements", pageResp.getTotalElements()
+                "totalElements", pageResp.getTotalElements(),
+                "totalAmount", total
         ));
     }
 
@@ -122,6 +124,7 @@ public class IncomeController {
         LocalDate end   = ym.atEndOfMonth();
 
         var pageResp = incomeService.getFilteredIncomes(req.getUserId(), start, end, req);
+        var total = incomeService.getFilteredTotal(req.getUserId(), start, end, req);
         logger.info("Retrieved {} incomes for userId: {} for {}/{}",
                 pageResp.getTotalElements(), req.getUserId(), req.getYear(), req.getMonth());
         return ResponseEntity.ok(Map.of(
@@ -129,7 +132,8 @@ public class IncomeController {
                 "page", pageResp.getNumber(),
                 "size", pageResp.getSize(),
                 "totalPages", pageResp.getTotalPages(),
-                "totalElements", pageResp.getTotalElements()
+                "totalElements", pageResp.getTotalElements(),
+                "totalAmount", total
         ));
     }
 
@@ -150,6 +154,7 @@ public class IncomeController {
         LocalDate end   = LocalDate.of(req.getYear(), 12, 31);
 
         var pageResp = incomeService.getFilteredIncomes(req.getUserId(), start, end, req);
+        var total = incomeService.getFilteredTotal(req.getUserId(), start, end, req);
         logger.info("Retrieved {} incomes for userId: {} for year {}",
                 pageResp.getTotalElements(), req.getUserId(), req.getYear());
         return ResponseEntity.ok(Map.of(
@@ -157,7 +162,8 @@ public class IncomeController {
                 "page", pageResp.getNumber(),
                 "size", pageResp.getSize(),
                 "totalPages", pageResp.getTotalPages(),
-                "totalElements", pageResp.getTotalElements()
+                "totalElements", pageResp.getTotalElements(),
+                "totalAmount", total
         ));
     }
 
