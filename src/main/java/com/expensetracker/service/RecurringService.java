@@ -9,6 +9,7 @@ import com.expensetracker.exception.ResourceNotFoundException;
 import com.expensetracker.model.Expense;
 import com.expensetracker.model.RecurringExpense;
 import com.expensetracker.model.RecurringExpense.Frequency;
+import com.expensetracker.model.RecurringExpense.Type;
 import com.expensetracker.model.UserExpenseCategory;
 import com.expensetracker.repository.RecurringExpenseRepository;
 import com.expensetracker.repository.RecurringPostingRepository;
@@ -33,6 +34,8 @@ public class RecurringService {
 
     private static final Logger logger = LoggerFactory.getLogger(RecurringService.class);
     static final int MAX_PER_USER = 100;
+    /** Fifty years of monthly payments */
+    static final int MAX_PAYMENTS = 600;
     private static final BigDecimal MAX_AMOUNT = new BigDecimal("99999999.99");
 
     private final RecurringExpenseRepository rules;
@@ -66,7 +69,7 @@ public class RecurringService {
         for (RecurringExpense r : rules.findByUserIdOrderByName(userId)) {
             RecurringView v = view(r, names.get(r.getCategoryId()), today);
             items.add(v);
-            if (r.isActive()) total = total.add(monthlyExact(r));
+            if (v.nextDate() != null) total = total.add(monthlyExact(r));
         }
         return new RecurringList(items, total.setScale(2, RoundingMode.HALF_UP));
     }
@@ -150,14 +153,28 @@ public class RecurringService {
     }
 
     private RecurringView view(RecurringExpense r, String categoryName, LocalDate today) {
-        LocalDate next = RecurrenceDates.next(r, today.minusDays(1));
-        if (next != null && next.equals(today) && !postings.postedBetween(r.getRecurringId(), today, today).isEmpty()) {
-            next = RecurrenceDates.next(r, today);
-        }
+        // A paused rule stands still on the day it was paused, so its payments are not used up meanwhile
+        LocalDate from = firstUnposted(r, r.isActive() ? today : r.getUpdatedAt().toLocalDate());
+        LocalDate next = RecurrenceDates.next(r, from.minusDays(1));
+        YearMonth nextMonth = YearMonth.from(today).plusMonths(1);
+        List<LocalDate> nextMonthDates = r.isActive()
+                ? RecurrenceDates.due(r, nextMonth.atDay(1), nextMonth.atEndOfMonth()) : List.of();
         return new RecurringView(r.getRecurringId(), r.getName(), r.getAmount(), r.getCategoryId(), categoryName,
                 r.getFrequency(), r.getDayOfMonth(), r.getDayOfWeek(), r.getMonthOfYear(), r.getStartDate(),
                 r.getEndDate(), r.isActive(), r.isActive() ? next : null,
-                monthlyExact(r).setScale(2, RoundingMode.HALF_UP));
+                monthlyExact(r).setScale(2, RoundingMode.HALF_UP), r.getType(), paymentsLeft(r, from), nextMonthDates);
+    }
+
+    /** The given day, or the day after it when that day's occurrence was posted already. */
+    private LocalDate firstUnposted(RecurringExpense r, LocalDate day) {
+        boolean posted = r.getRecurringId() != null && !postings.postedBetween(r.getRecurringId(), day, day).isEmpty();
+        return posted ? day.plusDays(1) : day;
+    }
+
+    /** Null without an end date, or with one too far away to be a number of payments. */
+    private static Integer paymentsLeft(RecurringExpense r, LocalDate from) {
+        if (r.getEndDate() == null || r.getEndDate().isAfter(from.plusYears(100))) return null;
+        return RecurrenceDates.due(r, from, r.getEndDate()).size();
     }
 
     private void apply(RecurringExpense r, RecurringRequest req) {
@@ -169,7 +186,9 @@ public class RecurringService {
         r.setDayOfWeek(req.frequency() == Frequency.WEEKLY ? req.dayOfWeek() : null);
         r.setMonthOfYear(req.frequency() == Frequency.YEARLY ? req.monthOfYear() : null);
         r.setStartDate(req.startDate());
-        r.setEndDate(req.endDate());
+        if (req.type() != null) r.setType(req.type());
+        r.setEndDate(req.paymentsLeft() == null ? req.endDate()
+                : RecurrenceDates.nth(r, firstUnposted(r, LocalDate.now(clock)), req.paymentsLeft()));
         r.setActive(req.active() == null || req.active());
         r.setUpdatedAt(LocalDateTime.now(clock));
     }
@@ -181,7 +200,10 @@ public class RecurringService {
         if (req.amount().compareTo(MAX_AMOUNT) > 0) throw new BadRequestException("That amount is too large");
         if (req.frequency() == null) throw new BadRequestException("Choose monthly, weekly or yearly");
         if (req.startDate() == null) throw new BadRequestException("A start date is required");
-        if (req.endDate() != null && req.endDate().isBefore(req.startDate())) {
+        if (req.paymentsLeft() != null && (req.paymentsLeft() < 1 || req.paymentsLeft() > MAX_PAYMENTS)) {
+            throw new BadRequestException("The number of payments left must be from 1 to " + MAX_PAYMENTS);
+        }
+        if (req.paymentsLeft() == null && req.endDate() != null && req.endDate().isBefore(req.startDate())) {
             throw new BadRequestException("The end date cannot be before the start date");
         }
         switch (req.frequency()) {
