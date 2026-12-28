@@ -49,6 +49,7 @@ public class ExpenseService {
     private final ClosingBalanceService closingBalanceService;
     private final TagService tagService;
     private final ReceiptService receiptService;
+    private final WarrantyService warrantyService;
     private final org.springframework.context.ApplicationEventPublisher events;
     private final com.expensetracker.repository.RecurringPostingRepository postings;
 
@@ -62,6 +63,7 @@ public class ExpenseService {
                           ClosingBalanceService closingBalanceService,
                           TagService tagService,
                           ReceiptService receiptService,
+                          WarrantyService warrantyService,
                           org.springframework.context.ApplicationEventPublisher events,
                           com.expensetracker.repository.RecurringPostingRepository postings) {
         this.expenseRepository = expenseRepository;
@@ -70,6 +72,7 @@ public class ExpenseService {
         this.closingBalanceService = closingBalanceService;
         this.tagService = tagService;
         this.receiptService = receiptService;
+        this.warrantyService = warrantyService;
         this.events = events;
         this.postings = postings;
     }
@@ -276,6 +279,7 @@ public class ExpenseService {
         Map<Integer, BigDecimal> adjustmentsMap = getCompletedAdjustmentsMap(expenseIds);
         Map<Integer, List<String>> tagsMap = tagService.tagsFor(expenseIds);
         Map<Integer, Integer> receiptCounts = receiptService.countsFor(expenseIds);
+        Map<Integer, Integer> warrantyCounts = warrantyService.countsFor(expenseIds);
         Set<Integer> recurringIds = new HashSet<>(postings.postedAmong(expenseIds));
 
         List<ExpenseResponse> resp = new ArrayList<>();
@@ -306,6 +310,7 @@ public class ExpenseService {
 
             r.setTags(new ArrayList<>(tagsMap.getOrDefault(e.getExpensesId(), List.of())));
             r.setReceiptCount(receiptCounts.getOrDefault(e.getExpensesId(), 0));
+            r.setWarrantyCount(warrantyCounts.getOrDefault(e.getExpensesId(), 0));
             r.setRecurring(recurringIds.contains(e.getExpensesId()));
 
             resp.add(r);

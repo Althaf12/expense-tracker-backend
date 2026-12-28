@@ -24,6 +24,10 @@ class TagsReceiptsApiTest extends ApiTestBase {
     static final byte[] HTML = "<html><script>alert(1)</script></html>".getBytes(StandardCharsets.US_ASCII);
 
     Reply upload(String user, int expenseId, String fileName, String contentType, byte[] data) throws Exception {
+        return upload(user, expenseId, "", fileName, contentType, data);
+    }
+
+    Reply upload(String user, int expenseId, String query, String fileName, String contentType, byte[] data) throws Exception {
         String boundary = "b" + UUID.randomUUID().toString().replace("-", "");
         byte[] head = ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + fileName
                 + "\"\r\nContent-Type: " + contentType + "\r\n\r\n").getBytes(StandardCharsets.UTF_8);
@@ -32,7 +36,7 @@ class TagsReceiptsApiTest extends ApiTestBase {
         System.arraycopy(head, 0, body, 0, head.length);
         System.arraycopy(data, 0, body, head.length, data.length);
         System.arraycopy(tail, 0, body, head.length + data.length, tail.length);
-        HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/expenses/" + expenseId + "/receipts"))
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/expenses/" + expenseId + "/receipts" + query))
                 .header("Content-Type", "multipart/form-data; boundary=" + boundary)
                 .header("Cookie", "access_token=" + token(user))
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
@@ -143,6 +147,20 @@ class TagsReceiptsApiTest extends ApiTestBase {
     }
 
     @Test
+    void anAttachmentIsAReceiptUnlessItSaysWarranty() throws Exception {
+        String user = signedIn();
+        int id = expense(user, "Mixer", "4200.00", category(user, "Home"), LocalDate.of(2026, 10, 5));
+        assertThat(upload(user, id, "bill.png", "image/png", PNG).body().get("kind").asString()).isEqualTo("RECEIPT");
+        Reply card = upload(user, id, "?kind=WARRANTY", "card.pdf", "application/pdf", PDF);
+        assertThat(card.status()).as(card.text()).isEqualTo(201);
+        assertThat(card.body().get("kind").asString()).isEqualTo("WARRANTY");
+        JsonNode list = get(user, "/api/expenses/" + id + "/receipts").body();
+        assertThat(list.get(0).get("kind").asString()).isEqualTo("RECEIPT");
+        assertThat(list.get(1).get("kind").asString()).isEqualTo("WARRANTY");
+        assertThat(upload(user, id, "?kind=OTHER", "x.png", "image/png", PNG).status()).isEqualTo(400);
+    }
+
+    @Test
     void receiptContentIsCheckedNotTrusted() throws Exception {
         String user = signedIn();
         int id = expense(user, "Dinner", "1200.00", category(user, "Food"), LocalDate.of(2026, 10, 5));
@@ -160,13 +178,13 @@ class TagsReceiptsApiTest extends ApiTestBase {
     }
 
     @Test
-    void fourthReceiptIsRefused() throws Exception {
+    void sixthAttachmentIsRefused() throws Exception {
         String user = signedIn();
         int id = expense(user, "Dinner", "1200.00", category(user, "Food"), LocalDate.of(2026, 10, 5));
-        for (int i = 0; i < 3; i++) assertThat(upload(user, id, "r.png", "image/png", PNG).status()).isEqualTo(201);
-        Reply fourth = upload(user, id, "r.png", "image/png", PNG);
-        assertThat(fourth.status()).isEqualTo(400);
-        assertThat(fourth.text()).contains("3");
+        for (int i = 0; i < 5; i++) assertThat(upload(user, id, "r.png", "image/png", PNG).status()).isEqualTo(201);
+        Reply sixth = upload(user, id, "r.png", "image/png", PNG);
+        assertThat(sixth.status()).isEqualTo(400);
+        assertThat(sixth.text()).contains("5");
     }
 
     @Test

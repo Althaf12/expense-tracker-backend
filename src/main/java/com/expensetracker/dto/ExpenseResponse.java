@@ -31,7 +31,9 @@ public class ExpenseResponse {
 
     /** Tag names, alphabetical. */
     private java.util.List<String> tags = new java.util.ArrayList<>();
+    /** Receipts and warranty cards attached. */
     private int receiptCount;
+    private int warrantyCount;
     /** True when a recurring expense posted it. */
     private boolean recurring;
 }

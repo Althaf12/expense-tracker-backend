@@ -7,7 +7,7 @@ import lombok.Setter;
 
 import java.time.LocalDateTime;
 
-/** A receipt photo or PDF. The bytes load only when asked for, so listing receipts stays cheap. */
+/** A photo or PDF of a receipt or a warranty card. The bytes load only when asked for, so listing receipts stays cheap. */
 @Entity
 @Table(name = "expense_receipts")
 @Getter
@@ -25,6 +25,10 @@ public class ExpenseReceipt {
 
     @Column(name = "user_id", nullable = false, length = 100)
     private String userId;
+
+    /** RECEIPT or WARRANTY */
+    @Column(name = "kind", nullable = false, length = 10)
+    private String kind = "RECEIPT";
 
     @Column(name = "content_type", nullable = false, length = 40)
     private String contentType;

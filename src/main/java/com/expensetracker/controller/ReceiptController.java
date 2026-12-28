@@ -13,7 +13,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 
-/** Receipts of the signed-in user's expenses. */
+/** Receipts and warranty cards of the signed-in user's expenses. */
 @RestController
 @RequestMapping("/api")
 public class ReceiptController {
@@ -25,8 +25,9 @@ public class ReceiptController {
     }
 
     @PostMapping(value = "/expenses/{expenseId}/receipts", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ResponseEntity<ReceiptView> add(@PathVariable Integer expenseId, @RequestParam("file") MultipartFile file) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(service.add(UserScope.requireCurrentUserId(), expenseId, file));
+    public ResponseEntity<ReceiptView> add(@PathVariable Integer expenseId, @RequestParam("file") MultipartFile file,
+                                           @RequestParam(value = "kind", defaultValue = "RECEIPT") String kind) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.add(UserScope.requireCurrentUserId(), expenseId, kind, file));
     }
 
     @GetMapping("/expenses/{expenseId}/receipts")
