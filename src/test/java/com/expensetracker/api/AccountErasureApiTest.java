@@ -42,6 +42,7 @@ class AccountErasureApiTest extends ApiTestBase {
         jdbc.update("INSERT INTO expense_adjustments (expenses_id, user_id, adjustment_type, adjustment_amount, adjustment_date, status, created_at)"
                 + " VALUES (?, ?, 'REFUND', 5, CURRENT_DATE, 'COMPLETED', NOW())", spent, user);
         jdbc.update("INSERT INTO expense_receipts (expenses_id, user_id, content_type, size_bytes, data) VALUES (?, ?, 'image/png', 1, 'x')", spent, user);
+        jdbc.update("INSERT INTO expense_warranties (expenses_id, user_id, product, end_date) VALUES (?, ?, 'Lamp', CURRENT_DATE)", spent, user);
         jdbc.update("INSERT INTO tags (user_id, name) VALUES (?, 'home')", user);
         jdbc.update("INSERT INTO expense_tags SELECT ?, tag_id FROM tags WHERE user_id = ?", spent, user);
         jdbc.update("INSERT INTO budgets (user_id, user_expense_category_id, amount) VALUES (?, ?, 100)", user, cat);

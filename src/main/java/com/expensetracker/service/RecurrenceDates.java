@@ -16,9 +16,13 @@ public final class RecurrenceDates {
 
     /** Every occurrence in [from, to], also bounded by the rule's start and end dates. */
     public static List<LocalDate> due(RecurringExpense r, LocalDate from, LocalDate to) {
-        List<LocalDate> out = new ArrayList<>();
         LocalDate start = r.getStartDate() != null && r.getStartDate().isAfter(from) ? r.getStartDate() : from;
         LocalDate end = r.getEndDate() != null && r.getEndDate().isBefore(to) ? r.getEndDate() : to;
+        return between(r, start, end);
+    }
+
+    private static List<LocalDate> between(RecurringExpense r, LocalDate start, LocalDate end) {
+        List<LocalDate> out = new ArrayList<>();
         if (start.isAfter(end)) return out;
         switch (r.getFrequency()) {
             case WEEKLY -> {
@@ -46,6 +50,18 @@ public final class RecurrenceDates {
         if (r.getStartDate() != null && r.getStartDate().isAfter(from)) from = r.getStartDate();
         List<LocalDate> dates = due(r, from, from.plusYears(1));
         return dates.isEmpty() ? null : dates.get(0);
+    }
+
+    /** The date of the count-th occurrence from the given day on, leaving out the rule's own end date. */
+    public static LocalDate nth(RecurringExpense r, LocalDate from, int count) {
+        LocalDate start = r.getStartDate() != null && r.getStartDate().isAfter(from) ? r.getStartDate() : from;
+        // One period more than needed: the first occurrence can be almost a whole period away
+        LocalDate to = switch (r.getFrequency()) {
+            case WEEKLY -> start.plusWeeks(count);
+            case MONTHLY -> start.plusMonths(count + 1L);
+            case YEARLY -> start.plusYears(count + 1L);
+        };
+        return between(r, start, to).get(count - 1);
     }
 
     private static void addIfWithin(List<LocalDate> out, LocalDate d, LocalDate start, LocalDate end) {

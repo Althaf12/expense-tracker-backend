@@ -17,8 +17,8 @@ public interface ExpenseReceiptRepository extends JpaRepository<ExpenseReceipt, 
 
     Optional<ExpenseReceipt> findByReceiptIdAndUserId(Integer receiptId, String userId);
 
-    /** Each row: id, expense id, content type, size, created at. */
-    @Query("select r.receiptId, r.expensesId, r.contentType, r.sizeBytes, r.createdAt from ExpenseReceipt r "
+    /** Each row: id, expense id, kind, content type, size, created at. */
+    @Query("select r.receiptId, r.expensesId, r.kind, r.contentType, r.sizeBytes, r.createdAt from ExpenseReceipt r "
             + "where r.expensesId = :expenseId order by r.receiptId")
     List<Object[]> listFor(@Param("expenseId") Integer expenseId);
 

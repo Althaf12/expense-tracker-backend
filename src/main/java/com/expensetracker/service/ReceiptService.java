@@ -15,14 +15,15 @@ import java.time.LocalDateTime;
 import java.util.*;
 
 /**
- * Receipt photos and PDFs, stored in the database. The browser compresses photos first; here the bytes
+ * Photos and PDFs of receipts and warranty cards, stored in the database. The browser compresses photos first; here the bytes
  * themselves decide the type, never the name or the type the upload claims.
  */
 @Service
 public class ReceiptService {
 
     public static final int MAX_BYTES = 1024 * 1024;
-    public static final int MAX_PER_EXPENSE = 3;
+    public static final int MAX_PER_EXPENSE = 5;
+    private static final Set<String> KINDS = Set.of("RECEIPT", "WARRANTY");
 
     public record ReceiptFile(Integer id, String contentType, byte[] data) {}
 
@@ -46,8 +47,9 @@ public class ReceiptService {
 
     @Transactional
     @CacheEvict(cacheNames = "expenses", allEntries = true)
-    public ReceiptView add(String userId, Integer expenseId, MultipartFile file) {
+    public ReceiptView add(String userId, Integer expenseId, String kind, MultipartFile file) {
         owned.expense(userId, expenseId);
+        if (!KINDS.contains(kind)) throw new BadRequestException("An attachment is a RECEIPT or a WARRANTY");
         byte[] data;
         try {
             data = file == null ? new byte[0] : file.getBytes();
@@ -55,27 +57,28 @@ public class ReceiptService {
             throw new BadRequestException("The file could not be read");
         }
         if (data.length == 0) throw new BadRequestException("Choose a photo or PDF to attach");
-        if (data.length > MAX_BYTES) throw new BadRequestException("A receipt can be at most 1 MB");
-        String type = sniff(data).orElseThrow(() -> new BadRequestException("Receipts must be JPEG, PNG, WebP or PDF"));
+        if (data.length > MAX_BYTES) throw new BadRequestException("An attachment can be at most 1 MB");
+        String type = sniff(data).orElseThrow(() -> new BadRequestException("Attachments must be JPEG, PNG, WebP or PDF"));
         if (receipts.countByExpensesId(expenseId) >= MAX_PER_EXPENSE) {
-            throw new BadRequestException("An expense can have at most " + MAX_PER_EXPENSE + " receipts");
+            throw new BadRequestException("An expense can have at most " + MAX_PER_EXPENSE + " attachments");
         }
         ExpenseReceipt r = new ExpenseReceipt();
         r.setExpensesId(expenseId);
         r.setUserId(userId);
+        r.setKind(kind);
         r.setContentType(type);
         r.setSizeBytes(data.length);
         r.setData(data);
         r.setCreatedAt(LocalDateTime.now());
         ExpenseReceipt saved = receipts.save(r);
-        return new ReceiptView(saved.getReceiptId(), expenseId, type, data.length, saved.getCreatedAt());
+        return new ReceiptView(saved.getReceiptId(), expenseId, kind, type, data.length, saved.getCreatedAt());
     }
 
     public List<ReceiptView> list(String userId, Integer expenseId) {
         owned.expense(userId, expenseId);
         List<ReceiptView> out = new ArrayList<>();
         for (Object[] row : receipts.listFor(expenseId)) {
-            out.add(new ReceiptView((Integer) row[0], (Integer) row[1], (String) row[2], (Integer) row[3], (LocalDateTime) row[4]));
+            out.add(new ReceiptView((Integer) row[0], (Integer) row[1], (String) row[2], (String) row[3], (Integer) row[4], (LocalDateTime) row[5]));
         }
         return out;
     }

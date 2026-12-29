@@ -175,4 +175,103 @@ class RecurringApiTest extends ApiTestBase {
         assertThat(get(stranger, "/api/recurring").body().get("items")).isEmpty();
         assertThat(get(owner, "/api/recurring").body().get("items")).hasSize(1);
     }
+
+    Map<String, Object> emi(int categoryId, String name, int day, Integer left) {
+        Map<String, Object> m = new HashMap<>();
+        m.put("name", name);
+        m.put("amount", "25000.00");
+        m.put("categoryId", categoryId);
+        m.put("frequency", "MONTHLY");
+        m.put("dayOfMonth", day);
+        m.put("startDate", "2027-03-01");
+        m.put("type", "EMI");
+        m.put("paymentsLeft", left);
+        return m;
+    }
+
+    JsonNode only(String user) throws Exception {
+        JsonNode items = get(user, "/api/recurring").body().get("items");
+        assertThat(items).hasSize(1);
+        return items.get(0);
+    }
+
+    @Test
+    void emisLeftCountDownAndThenStop() throws Exception {
+        clock.set(LocalDate.of(2027, 3, 10));
+        String user = signedIn();
+        int cat = category(user, "Loans");
+        rule(user, emi(cat, "Home loan", 5, 3));
+        JsonNode loan = only(user);
+        assertThat(loan.get("type").asString()).isEqualTo("EMI");
+        assertThat(loan.get("paymentsLeft").asInt()).isEqualTo(3);
+        assertThat(loan.get("nextDate").asString()).isEqualTo("2027-04-05");
+        assertThat(loan.get("endDate").asString()).isEqualTo("2027-06-05");
+
+        clock.set(LocalDate.of(2027, 4, 5));
+        assertThat(only(user).get("paymentsLeft").asInt()).isEqualTo(3);
+        recurring.postDue(LocalDate.of(2027, 4, 5));
+        assertThat(only(user).get("paymentsLeft").asInt()).isEqualTo(2);
+
+        // saving it again on the day it was paid does not add or lose one
+        int id = only(user).get("id").asInt();
+        assertThat(put(user, "/api/recurring/" + id, emi(cat, "Home loan", 5, 2)).body().get("endDate").asString()).isEqualTo("2027-06-05");
+
+        clock.set(LocalDate.of(2027, 8, 1));
+        recurring.postDue(LocalDate.of(2027, 8, 1));
+        assertThat(posted(user, "Home loan", LocalDate.of(2027, 3, 1), LocalDate.of(2027, 8, 1))).hasSize(3);
+        JsonNode paid = only(user);
+        assertThat(paid.get("paymentsLeft").asInt()).isZero();
+        assertThat(paid.get("nextDate").isNull()).isTrue();
+        assertThat(paid.get("nextMonthDates")).isEmpty();
+        assertThat(get(user, "/api/recurring").body().get("monthlyTotal").decimalValue()).isEqualByComparingTo("0");
+    }
+
+    @Test
+    void pausingKeepsTheEmisLeft() throws Exception {
+        clock.set(LocalDate.of(2027, 3, 10));
+        String user = signedIn();
+        int cat = category(user, "Loans");
+        Map<String, Object> m = emi(cat, "Car loan", 5, 4);
+        int id = rule(user, m);
+        m.put("active", false);
+        put(user, "/api/recurring/" + id, m);
+        clock.set(LocalDate.of(2027, 6, 10));
+        assertThat(only(user).get("paymentsLeft").asInt()).isEqualTo(4);
+        assertThat(only(user).get("nextMonthDates")).isEmpty();
+        m.put("active", true);
+        assertThat(put(user, "/api/recurring/" + id, m).body().get("endDate").asString()).isEqualTo("2027-10-05");
+    }
+
+    @Test
+    void nextMonthDatesFollowTheSchedule() throws Exception {
+        clock.set(LocalDate.of(2026, 12, 26));
+        String user = signedIn();
+        int cat = category(user, "Bills");
+        Map<String, Object> m = new HashMap<>(Map.of("name", "Milk", "amount", "100.00", "categoryId", cat,
+                "frequency", "WEEKLY", "dayOfWeek", 5, "startDate", "2026-12-01"));
+        int id = rule(user, m);
+        assertThat(only(user).get("nextMonthDates")).hasSize(5);
+        assertThat(only(user).get("nextMonthDates").get(0).asString()).isEqualTo("2027-01-01");
+        assertThat(only(user).get("type").asString()).isEqualTo("OTHER");
+        assertThat(only(user).get("paymentsLeft").isNull()).isTrue();
+
+        m.remove("dayOfWeek");
+        m.putAll(Map.of("frequency", "YEARLY", "dayOfMonth", 14, "monthOfYear", 2, "type", "SUBSCRIPTION"));
+        put(user, "/api/recurring/" + id, m);
+        assertThat(only(user).get("nextMonthDates")).isEmpty();
+        clock.set(LocalDate.of(2027, 1, 2));
+        assertThat(only(user).get("nextMonthDates")).hasSize(1);
+
+        // an older app does not send the type: it stays
+        m.remove("type");
+        assertThat(put(user, "/api/recurring/" + id, m).body().get("type").asString()).isEqualTo("SUBSCRIPTION");
+    }
+
+    @Test
+    void emisLeftMustBeAPlausibleNumber() throws Exception {
+        String user = signedIn();
+        int cat = category(user, "Loans");
+        assertThat(post(user, "/api/recurring", emi(cat, "None", 5, 0)).status()).isEqualTo(400);
+        assertThat(post(user, "/api/recurring", emi(cat, "Too many", 5, 601)).status()).isEqualTo(400);
+    }
 }

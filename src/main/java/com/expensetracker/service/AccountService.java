@@ -43,7 +43,7 @@ public class AccountService {
     @CacheEvict(cacheNames = {"users", "incomes", "expenses", "userExpenseCategories", "userExpenses", "monthlyBalances"},
             allEntries = true)
     public void erase(String userId) {
-        for (String table : new String[]{"expense_adjustments", "expense_receipts", "expenses", "user_expenses",
+        for (String table : new String[]{"expense_adjustments", "expense_receipts", "expense_warranties", "expenses", "user_expenses",
                 "user_expenses_estimates", "user_credit_card_estimates", "income", "income_estimates",
                 "monthly_balance", "user_preferences", "user_expense_category", "users"}) {
             jdbc.update("DELETE FROM " + table + " WHERE user_id = ?", userId);

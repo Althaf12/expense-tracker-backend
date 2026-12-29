@@ -19,6 +19,8 @@ public class RecurringExpense {
 
     public enum Frequency { MONTHLY, WEEKLY, YEARLY }
 
+    public enum Type { RENT, EMI, SIP, SUBSCRIPTION, OTHER }
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(name = "recurring_id")
@@ -29,6 +31,10 @@ public class RecurringExpense {
 
     @Column(name = "name", nullable = false, length = 100)
     private String name;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "recurring_type", nullable = false, length = 20)
+    private Type type = Type.OTHER;
 
     @Column(name = "amount", nullable = false, precision = 10, scale = 2)
     private BigDecimal amount;
