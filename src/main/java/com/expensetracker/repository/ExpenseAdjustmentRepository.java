@@ -3,6 +3,7 @@ package com.expensetracker.repository;
 import com.expensetracker.model.ExpenseAdjustment;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -20,6 +21,8 @@ public interface ExpenseAdjustmentRepository extends JpaRepository<ExpenseAdjust
     Page<ExpenseAdjustment> findByUserId(String userId, Pageable pageable);
 
     List<ExpenseAdjustment> findByExpensesId(Integer expensesId);
+
+    List<ExpenseAdjustment> findByExpensesId(Integer expensesId, Sort sort);
 
     List<ExpenseAdjustment> findByExpensesIdAndStatus(Integer expensesId, String status);
 
