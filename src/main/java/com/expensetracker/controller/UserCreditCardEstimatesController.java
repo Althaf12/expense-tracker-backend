@@ -30,6 +30,12 @@ public class UserCreditCardEstimatesController {
         return ResponseEntity.ok(list);
     }
 
+    /** What was copied to the planned expenses at the start of this month. */
+    @GetMapping("/{userId}/copied")
+    public List<UserCreditCardEstimatesResponse> findCopied(@PathVariable String userId) {
+        return service.findCopied(userId);
+    }
+
     @PostMapping("/{userId}")
     public ResponseEntity<?> add(@PathVariable String userId,
                                  @RequestBody UserCreditCardEstimatesRequest request) {
