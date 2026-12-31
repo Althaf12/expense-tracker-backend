@@ -385,6 +385,8 @@ public class ExpenseService {
         return saved;
     }
 
+    /** Its adjustments go with it: they mean nothing without the expense, and the database refuses to orphan them. */
+    @org.springframework.transaction.annotation.Transactional
     @CacheEvict(allEntries = true)
     public boolean deleteExpense(String userId, Integer expensesId) {
         if (expensesId == null || userId == null) {
@@ -398,6 +400,7 @@ public class ExpenseService {
         if (e.getUserId() == null || !e.getUserId().equals(userId)) {
             return false;
         }
+        adjustmentRepository.deleteByExpensesId(expensesId);
         expenseRepository.deleteById(expensesId);
         logger.info("Deleted expense {} for userId: {}", expensesId, userId);
         closingBalanceService.recalculate(userId);
