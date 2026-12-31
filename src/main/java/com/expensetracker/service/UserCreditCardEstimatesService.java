@@ -11,6 +11,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -21,14 +23,22 @@ public class UserCreditCardEstimatesService {
     private static final Logger logger = LoggerFactory.getLogger(UserCreditCardEstimatesService.class);
 
     private final UserCreditCardEstimatesRepository repository;
+    private final Clock clock;
 
     @Autowired
-    public UserCreditCardEstimatesService(UserCreditCardEstimatesRepository repository) {
+    public UserCreditCardEstimatesService(UserCreditCardEstimatesRepository repository, Clock clock) {
         this.repository = repository;
+        this.clock = clock;
     }
 
     public List<UserCreditCardEstimatesResponse> findAll(String userId) {
-        return repository.findByUserIdOrderByCardName(userId)
+        return repository.findByUserIdAndCopiedOnIsNullOrderByCardName(userId)
+                .stream().map(this::toResponse).collect(Collectors.toList());
+    }
+
+    /** The ones copied to the planned expenses at the start of this month, for viewing only. */
+    public List<UserCreditCardEstimatesResponse> findCopied(String userId) {
+        return repository.findByUserIdAndCopiedOnIsNotNullOrderByCardNameAscUserCreditCardEstimatesIdAsc(userId)
                 .stream().map(this::toResponse).collect(Collectors.toList());
     }
 
@@ -52,7 +62,7 @@ public class UserCreditCardEstimatesService {
 
     @Transactional
     public UserCreditCardEstimatesResponse update(String userId, Integer id, UserCreditCardEstimatesRequest request) {
-        UserCreditCardEstimates estimate = repository.findByUserCreditCardEstimatesIdAndUserId(id, userId)
+        UserCreditCardEstimates estimate = repository.findByUserCreditCardEstimatesIdAndUserIdAndCopiedOnIsNull(id, userId)
                 .orElseThrow(() -> new UserCreditCardEstimatesNotFoundException(id));
 
         if (request.getCardName() != null && !request.getCardName().isBlank()) {
@@ -73,20 +83,22 @@ public class UserCreditCardEstimatesService {
 
     @Transactional
     public void delete(String userId, Integer id) {
-        UserCreditCardEstimates estimate = repository.findByUserCreditCardEstimatesIdAndUserId(id, userId)
+        UserCreditCardEstimates estimate = repository.findByUserCreditCardEstimatesIdAndUserIdAndCopiedOnIsNull(id, userId)
                 .orElseThrow(() -> new UserCreditCardEstimatesNotFoundException(id));
         repository.delete(estimate);
         logger.info("Deleted credit card estimate id={} for userId={}", id, userId);
     }
 
-    /**
-     * Deletes all credit card estimates for a specific user after their
-     * monthly cycle sync completes.
-     */
+    /** Moves the user's estimates to the copied ones, which stay until the next month's are copied. */
     @Transactional
-    public void deleteCreditCardEstimatesForUser(String userId) {
-        repository.deleteByUserId(userId);
-        logger.info("Credit card estimates deleted for userId={} after successful monthly sync", userId);
+    public void markCopied(String userId) {
+        repository.markCopied(userId, LocalDate.now(clock));
+    }
+
+    /** Forgets what was copied in an earlier month. */
+    @Transactional
+    public void deleteCopiedInEarlierMonths(String userId) {
+        repository.deleteCopiedBefore(userId, LocalDate.now(clock).withDayOfMonth(1));
     }
 
     private UserCreditCardEstimatesResponse toResponse(UserCreditCardEstimates e) {
@@ -97,6 +109,7 @@ public class UserCreditCardEstimatesService {
         r.setExpenseName(e.getExpenseName());
         r.setAmount(e.getAmount());
         r.setLastUpdateTmstp(e.getLastUpdateTmstp());
+        r.setCopiedOn(e.getCopiedOn());
         return r;
     }
 }

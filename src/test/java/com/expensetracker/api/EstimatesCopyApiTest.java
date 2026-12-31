@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import tools.jackson.databind.JsonNode;
 
+import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
@@ -148,5 +149,42 @@ class EstimatesCopyApiTest extends ApiTestBase {
         card(user, "HDFC", 39541);
         estimates.syncEstimatesForUser(user);
         assertThat(get(user, "/api/user-expenses/" + user).body().get(0).get("paid").asString()).isEqualTo("N");
+    }
+
+    private java.util.List<String> copied(String user) throws Exception {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (JsonNode c : get(user, "/api/user-credit-card-estimates/" + user + "/copied").body()) {
+            out.add(c.get("cardName").asString() + " " + c.get("amount").asInt() + " " + c.get("copiedOn").asString());
+        }
+        return out;
+    }
+
+    @Test
+    void copiedCardEstimatesCanBeViewedUntilTheNextMonthIsCopied() throws Exception {
+        String user = signedIn();
+        int cards = cards(user);
+        clock.set(LocalDate.of(2027, 1, 1));
+        card(user, "HDFC", 100);
+        int id = get(user, "/api/user-credit-card-estimates/" + user).body().get(0).get("userCreditCardEstimatesId").asInt();
+        assertThat(copied(user)).isEmpty();
+        estimates.syncAllUsersEstimatesToUserExpenses();
+        assertThat(cardEstimates(user)).isZero();
+        assertThat(copied(user)).containsExactly("HDFC 100 2027-01-01");
+        // For viewing only, and only by their owner
+        assertThat(delete(user, "/api/user-credit-card-estimates/" + user + "/" + id).status()).isEqualTo(404);
+        assertThat(put(user, "/api/user-credit-card-estimates/" + user + "/" + id, Map.of("amount", 5)).status()).isEqualTo(404);
+        assertThat(get(signedIn(), "/api/user-credit-card-estimates/" + user + "/copied").status()).isEqualTo(403);
+
+        // February's replace January's, and January's are not counted again
+        card(user, "ICICI", 7);
+        clock.set(LocalDate.of(2027, 2, 1));
+        estimates.syncAllUsersEstimatesToUserExpenses();
+        assertThat(copied(user)).containsExactly("ICICI 7 2027-02-01");
+        assertThat(plans(user)).isEqualTo(Map.of("ICICI", 7.0));
+
+        // They go in March even when nothing new was added
+        clock.set(LocalDate.of(2027, 3, 1));
+        estimates.syncAllUsersEstimatesToUserExpenses();
+        assertThat(copied(user)).isEmpty();
     }
 }

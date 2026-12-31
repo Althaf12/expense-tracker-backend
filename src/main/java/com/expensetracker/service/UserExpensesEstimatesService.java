@@ -128,7 +128,7 @@ public class UserExpensesEstimatesService {
 
     /**
      * Runs at the start of each month: copies every user's estimates into their planned expenses,
-     * then empties the credit card estimates that were copied. Expense estimates stay.
+     * then sets the copied credit card estimates aside for viewing until the next month. Expense estimates stay.
      */
     @Transactional
     @Caching(evict = {
@@ -163,7 +163,7 @@ public class UserExpensesEstimatesService {
      */
     private void syncUser(String userId) {
         List<UserExpensesEstimates> estimates = estimatesRepository.findByUserIdOrderByUserExpenseName(userId);
-        List<UserCreditCardEstimates> cards = creditCardEstimatesRepository.findByUserIdOrderByCardName(userId);
+        List<UserCreditCardEstimates> cards = creditCardEstimatesRepository.findByUserIdAndCopiedOnIsNullOrderByCardName(userId);
         Optional<Integer> cardCategory = userExpenseCategoryRepository
                 .findByUserIdAndUserExpenseCategoryNameIgnoreCase(userId, Constants.CREDIT_CARD_CATEGORY_NAME)
                 .map(UserExpenseCategory::getUserExpenseCategoryId);
@@ -196,9 +196,10 @@ public class UserExpensesEstimatesService {
         logger.info("Estimates sync for userId={}: inserted={}, updated={}, deleted={}",
                 userId, counts[0], counts[1], counts[2]);
 
+        creditCardEstimatesService.deleteCopiedInEarlierMonths(userId);
         if (!cards.isEmpty()) {
             if (cardCategory.isPresent()) {
-                creditCardEstimatesService.deleteCreditCardEstimatesForUser(userId);
+                creditCardEstimatesService.markCopied(userId);
             } else {
                 logger.warn("No '{}' category for userId={}: {} credit card estimates kept, not copied",
                         Constants.CREDIT_CARD_CATEGORY_NAME, userId, cards.size());

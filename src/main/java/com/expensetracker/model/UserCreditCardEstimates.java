@@ -7,6 +7,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 @Data
@@ -36,6 +37,10 @@ public class UserCreditCardEstimates {
     @Column(name = "last_update_tmstp")
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd'T'HH:mm:ss")
     private LocalDateTime lastUpdateTmstp;
+
+    /** The day it was copied to the planned expenses; null while it is still an estimate. */
+    @Column(name = "copied_on")
+    private LocalDate copiedOn;
 
     @PrePersist
     public void prePersist() {
