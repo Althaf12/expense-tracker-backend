@@ -274,4 +274,49 @@ class RecurringApiTest extends ApiTestBase {
         assertThat(post(user, "/api/recurring", emi(cat, "None", 5, 0)).status()).isEqualTo(400);
         assertThat(post(user, "/api/recurring", emi(cat, "Too many", 5, 601)).status()).isEqualTo(400);
     }
+
+    @Test
+    void payingOnTheDueDayAddsItOnce() throws Exception {
+        clock.set(LocalDate.of(2027, 2, 1));
+        LocalDate due = LocalDate.of(2027, 2, 1);
+        String user = signedIn();
+        int cat = category(user, "Bills");
+        int id = rule(user, emi(cat, "Phone", 1, 3));
+        Map<String, Object> m = emi(cat, "Phone", 1, 3);
+        m.put("startDate", "2027-02-01");
+        assertThat(put(user, "/api/recurring/" + id, m).status()).isEqualTo(200);
+        assertThat(only(user).get("nextDate").asString()).isEqualTo("2027-02-01");
+
+        // the catch-up runs leave today's alone
+        recurring.postDue(due.minusDays(1));
+        assertThat(posted(user, "Phone", due, due)).isEmpty();
+
+        Reply paid = post(user, "/api/recurring/" + id + "/pay", Map.of());
+        assertThat(paid.status()).as(paid.text()).isEqualTo(200);
+        assertThat(paid.body().get("nextDate").asString()).isEqualTo("2027-03-01");
+        assertThat(paid.body().get("paymentsLeft").asInt()).isEqualTo(2);
+        assertThat(paid.body().get("categoryName").asString()).isEqualTo("Bills");
+
+        // a second tap and the end of the day add nothing more
+        assertThat(post(user, "/api/recurring/" + id + "/pay", Map.of()).status()).isEqualTo(200);
+        recurring.postDue(due);
+        assertThat(posted(user, "Phone", due, due)).singleElement()
+                .satisfies(e -> assertThat(e.get("recurring").asBoolean()).isTrue());
+    }
+
+    @Test
+    void onlyWhatIsDueTodayCanBePaid() throws Exception {
+        clock.set(LocalDate.of(2027, 3, 10));
+        String user = signedIn();
+        int cat = category(user, "Bills");
+        int id = rule(user, emi(cat, "Later", 11, 2));
+        assertThat(post(user, "/api/recurring/" + id + "/pay", Map.of()).status()).isEqualTo(400);
+        clock.set(LocalDate.of(2027, 3, 11));
+        assertThat(post(signedIn(), "/api/recurring/" + id + "/pay", Map.of()).status()).isEqualTo(404);
+        Map<String, Object> m = emi(cat, "Later", 11, 2);
+        m.put("active", false);
+        put(user, "/api/recurring/" + id, m);
+        assertThat(post(user, "/api/recurring/" + id + "/pay", Map.of()).status()).isEqualTo(400);
+        assertThat(posted(user, "Later", LocalDate.of(2027, 3, 1), LocalDate.of(2027, 3, 31))).isEmpty();
+    }
 }
