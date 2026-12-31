@@ -22,13 +22,16 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 @Service
@@ -124,14 +127,8 @@ public class UserExpensesEstimatesService {
     // ─── Sync: Estimates → UserExpenses ──────────────────────────────────────
 
     /**
-     * Runs at the start of each month for all users.
-     * Syncs UserExpensesEstimates → UserExpenses:
-     *  - Active estimates: insert if missing, update if changed, skip if unchanged.
-     *  - Inactive/deleted estimates: delete the matching UserExpenses record.
-     * Also syncs UserCreditCardEstimates → UserExpenses under a "Credit Card" category.
-     *
-     * After the sync completes, the userExpenses and expenses caches are fully evicted
-     * so users receive fresh data on their next request.
+     * Runs at the start of each month: copies every user's estimates into their planned expenses,
+     * then empties the credit card estimates that were copied. Expense estimates stay.
      */
     @Transactional
     @Caching(evict = {
@@ -139,292 +136,135 @@ public class UserExpensesEstimatesService {
             @CacheEvict(cacheNames = "expenses", allEntries = true)
     })
     public void syncAllUsersEstimatesToUserExpenses() {
-        // --- Sync regular estimates ---
-        List<String> estimateUserIds = estimatesRepository.findDistinctUserIds();
-        logger.info("Starting monthly estimates sync for {} users (regular)", estimateUserIds.size());
-        int totalInserted = 0, totalUpdated = 0, totalDeactivated = 0;
-
-        for (String userId : estimateUserIds) {
-            int[] counts = syncUserEstimatesToUserExpenses(userId);
-            totalInserted += counts[0];
-            totalUpdated += counts[1];
-            totalDeactivated += counts[2];
-        }
-        logger.info("Monthly regular estimates sync complete: inserted={}, updated={}, deleted={}",
-                totalInserted, totalUpdated, totalDeactivated);
-
-        // --- Sync credit card estimates ---
-        // Union: users who have CC estimates + users who have a "Credit Card" category
-        // (the latter ensures tombstone runs even when all CC estimates were deleted).
-        Set<String> ccUserIdSet = new HashSet<>(creditCardEstimatesRepository.findDistinctUserIds());
-        ccUserIdSet.addAll(userExpenseCategoryRepository
+        Set<String> userIds = new LinkedHashSet<>(estimatesRepository.findDistinctUserIds());
+        userIds.addAll(creditCardEstimatesRepository.findDistinctUserIds());
+        // Also those with the category but no card estimates left, so that last month's cards go away
+        userIds.addAll(userExpenseCategoryRepository
                 .findDistinctUserIdsByCategoryNameIgnoreCase(Constants.CREDIT_CARD_CATEGORY_NAME));
-        logger.info("Starting monthly credit card estimates sync for {} users", ccUserIdSet.size());
-        int ccInserted = 0, ccUpdated = 0, ccDeleted = 0;
-
-        for (String userId : ccUserIdSet) {
-            int[] counts = syncUserCreditCardEstimatesToUserExpenses(userId);
-            ccInserted += counts[0];
-            ccUpdated += counts[1];
-            ccDeleted += counts[2];
-        }
-        logger.info("Monthly credit card estimates sync complete: inserted={}, updated={}, deleted={}",
-                ccInserted, ccUpdated, ccDeleted);
-
-        // Delete all credit card estimates after successful sync
-        if (ccInserted > 0 || ccUpdated > 0 || ccDeleted > 0) {
-            creditCardEstimatesService.deleteAllCreditCardEstimates();
-        }
+        logger.info("Starting monthly estimates sync for {} users", userIds.size());
+        userIds.forEach(this::syncUser);
+        logger.info("Monthly estimates sync complete");
     }
 
-    /**
-     * Syncs estimates for a single user when their monthly cycle ends.
-     * Performs regular estimates sync + credit card estimates sync for only this user.
-     * CC estimates for this user are deleted after successful sync.
-     *
-     * Cache is evicted so the user sees fresh data on their next request.
-     */
+    /** The same for a single user. */
     @Transactional
     @Caching(evict = {
             @CacheEvict(cacheNames = "userExpenses", allEntries = true),
             @CacheEvict(cacheNames = "expenses", allEntries = true)
     })
     public void syncEstimatesForUser(String userId) {
-        logger.info("Starting estimates sync for userId={}", userId);
-
-        // 1. Regular estimates
-        syncUserEstimatesToUserExpenses(userId);
-
-        // 2. Credit card estimates
-        int[] ccCounts = syncUserCreditCardEstimatesToUserExpenses(userId);
-        int ccTotal = ccCounts[0] + ccCounts[1] + ccCounts[2];
-        if (ccTotal > 0) {
-            creditCardEstimatesService.deleteCreditCardEstimatesForUser(userId);
-        }
-
-        logger.info("Estimates sync complete for userId={}", userId);
+        syncUser(userId);
     }
 
     /**
-     * Syncs estimates for a single user. Returns [inserted, updated, deactivated].
-     *
-     * Pass 1 – per-estimate: insert/update active ones, deactivate user_expenses for inactive ones.
-     * Pass 2 – tombstone: deactivate any active user_expense in an estimates-managed category
-     *           whose (name, categoryId) no longer exists as an active estimate (i.e. was deleted).
+     * Planned expenses end up as the estimates page shows them: names are told apart by capitals too
+     * ("Hdfc" and "HDFC" are two cards), and rows with exactly the same name and category are added up.
+     * Categories without any estimate are left alone, except Credit Card, which always follows the estimates.
      */
-    @Transactional
-    public int[] syncUserEstimatesToUserExpenses(String userId) {
+    private void syncUser(String userId) {
         List<UserExpensesEstimates> estimates = estimatesRepository.findByUserIdOrderByUserExpenseName(userId);
-        int inserted = 0, updated = 0, deactivated = 0;
+        List<UserCreditCardEstimates> cards = creditCardEstimatesRepository.findByUserIdOrderByCardName(userId);
+        Optional<Integer> cardCategory = userExpenseCategoryRepository
+                .findByUserIdAndUserExpenseCategoryNameIgnoreCase(userId, Constants.CREDIT_CARD_CATEGORY_NAME)
+                .map(UserExpenseCategory::getUserExpenseCategoryId);
 
-        // ── Pass 1: process each estimate ────────────────────────────────────
-        for (UserExpensesEstimates estimate : estimates) {
-            if (estimate.getUserExpenseName() == null || estimate.getUserExpenseCategoryId() == null) {
-                continue;
-            }
-
-            Optional<UserExpenses> existingOpt = userExpensesRepository
-                    .findByUserIdAndUserExpenseNameIgnoreCaseAndUserExpenseCategoryId(
-                            userId,
-                            estimate.getUserExpenseName(),
-                            estimate.getUserExpenseCategoryId());
-
-            if ("A".equals(estimate.getStatus())) {
-                if (existingOpt.isEmpty()) {
-                    // Insert
-                    UserExpenses ue = new UserExpenses();
-                    ue.setUserId(userId);
-                    ue.setUserExpenseName(estimate.getUserExpenseName());
-                    ue.setUserExpenseCategoryId(estimate.getUserExpenseCategoryId());
-                    ue.setAmount(estimate.getAmount());
-                    ue.setPaid("N");
-                    ue.setStatus("A");
-                    ue.setLastUpdateTmstp(LocalDateTime.now());
-                    userExpensesRepository.save(ue);
-                    inserted++;
-                    logger.debug("Inserted user_expense '{}' for userId={}", estimate.getUserExpenseName(), userId);
-                } else {
-                    // Update only if something changed
-                    UserExpenses ue = existingOpt.get();
-                    boolean changed = false;
-
-                    if (!Objects.equals(ue.getAmount(), estimate.getAmount())) {
-                        ue.setAmount(estimate.getAmount());
-                        changed = true;
-                    }
-                    if (!"A".equals(ue.getStatus())) {
-                        ue.setStatus("A");
-                        changed = true;
-                    }
-                    if (changed) {
-                        ue.setLastUpdateTmstp(LocalDateTime.now());
-                        userExpensesRepository.save(ue);
-                        updated++;
-                        logger.debug("Updated user_expense '{}' for userId={}", estimate.getUserExpenseName(), userId);
-                    }
-                }
+        // Category → name → amount
+        Map<Integer, Map<String, BigDecimal>> wanted = new LinkedHashMap<>();
+        Map<Integer, Set<String>> switchedOff = new HashMap<>();
+        for (UserExpensesEstimates e : estimates) {
+            Integer category = e.getUserExpenseCategoryId();
+            if (category == null) continue;
+            Map<String, BigDecimal> amounts = wanted.computeIfAbsent(category, c -> new LinkedHashMap<>());
+            if (e.getUserExpenseName() == null) continue;
+            if ("A".equals(e.getStatus())) {
+                addUp(amounts, e.getUserExpenseName(), e.getAmount());
             } else {
-                // Estimate is inactive → delete the matching user_expense if it exists
-                if (existingOpt.isPresent()) {
-                    userExpensesRepository.delete(existingOpt.get());
-                    deactivated++;
-                    logger.debug("Deleted user_expense '{}' (inactive estimate) for userId={}",
-                            estimate.getUserExpenseName(), userId);
-                }
+                switchedOff.computeIfAbsent(category, c -> new HashSet<>()).add(e.getUserExpenseName().trim().toLowerCase());
             }
         }
-
-        // ── Pass 2: tombstone – remove orphaned user_expenses ─────────────────
-        // Build a set of (name_lower|categoryId) keys for all ACTIVE estimates.
-        Set<String> activeEstimateKeys = estimates.stream()
-                .filter(e -> "A".equals(e.getStatus())
-                        && e.getUserExpenseName() != null
-                        && e.getUserExpenseCategoryId() != null)
-                .map(e -> e.getUserExpenseName().toLowerCase() + "|" + e.getUserExpenseCategoryId())
-                .collect(Collectors.toSet());
-
-        // All category IDs that are managed by estimates for this user (active OR inactive).
-        Set<Integer> managedCategoryIds = estimates.stream()
-                .filter(e -> e.getUserExpenseCategoryId() != null)
-                .map(UserExpensesEstimates::getUserExpenseCategoryId)
-                .collect(Collectors.toSet());
-
-        if (!managedCategoryIds.isEmpty()) {
-            // Find all currently-active user_expenses in those categories.
-            List<UserExpenses> activeInCategories = userExpensesRepository
-                    .findByUserIdAndStatusAndUserExpenseCategoryIdIn(userId, "A", managedCategoryIds);
-
-            for (UserExpenses ue : activeInCategories) {
-                if (ue.getUserExpenseName() == null) continue;
-                String key = ue.getUserExpenseName().toLowerCase() + "|" + ue.getUserExpenseCategoryId();
-                if (!activeEstimateKeys.contains(key)) {
-                    // No longer backed by an active estimate — delete it.
-                    userExpensesRepository.delete(ue);
-                    deactivated++;
-                    logger.debug("Deleted orphaned user_expense '{}' (no matching active estimate) for userId={}",
-                            ue.getUserExpenseName(), userId);
-                }
+        cardCategory.ifPresent(category -> {
+            Map<String, BigDecimal> amounts = wanted.computeIfAbsent(category, c -> new LinkedHashMap<>());
+            for (UserCreditCardEstimates card : cards) {
+                if (card.getCardName() == null || card.getCardName().isBlank()) continue;
+                addUp(amounts, card.getCardName(), card.getAmount() != null ? card.getAmount() : BigDecimal.ZERO);
             }
-        }
+        });
 
+        int[] counts = new int[3];
+        wanted.forEach((category, amounts) ->
+                syncCategory(userId, category, amounts, switchedOff.getOrDefault(category, Set.of()), counts));
         logger.info("Estimates sync for userId={}: inserted={}, updated={}, deleted={}",
-                userId, inserted, updated, deactivated);
-        return new int[]{inserted, updated, deactivated};
+                userId, counts[0], counts[1], counts[2]);
+
+        if (!cards.isEmpty()) {
+            if (cardCategory.isPresent()) {
+                creditCardEstimatesService.deleteCreditCardEstimatesForUser(userId);
+            } else {
+                logger.warn("No '{}' category for userId={}: {} credit card estimates kept, not copied",
+                        Constants.CREDIT_CARD_CATEGORY_NAME, userId, cards.size());
+            }
+        }
     }
 
-    // ─── Helper ──────────────────────────────────────────────────────────────
+    private static void addUp(Map<String, BigDecimal> amounts, String name, BigDecimal amount) {
+        BigDecimal sum = amounts.get(name.trim());
+        amounts.put(name.trim(), sum == null ? amount : amount == null ? sum : sum.add(amount));
+    }
 
-    /**
-     * Syncs credit card estimates for a single user into user_expenses under
-     * the "Credit Card" category. Returns [inserted, updated, deactivated].
-     *
-     * Key difference: Groups all estimates by cardName and sums the amounts.
-     * This ensures that multiple transactions for the same card are consolidated
-     * into a single user_expense entry with the total amount.
-     *
-     * Pass 1 – per-card (aggregated): insert new / update changed.
-     * Pass 2 – tombstone: deactivate any active user_expense in the Credit Card category
-     *           whose cardName no longer exists in credit card estimates (i.e. was deleted).
-     */
-    @Transactional
-    public int[] syncUserCreditCardEstimatesToUserExpenses(String userId) {
-        List<UserCreditCardEstimates> ccEstimates = creditCardEstimatesRepository.findByUserIdOrderByCardName(userId);
+    /** Makes one category's planned expenses match {@code amounts}. Adds to counts: inserted, updated, deleted. */
+    private void syncCategory(String userId, Integer category, Map<String, BigDecimal> amounts,
+                              Set<String> switchedOff, int[] counts) {
+        // Compared here and not in the query, because the database ignores capitals
+        List<UserExpenses> plans = new ArrayList<>(userExpensesRepository
+                .findByUserIdAndUserExpenseCategoryIdOrderByUserExpensesId(userId, category));
+        plans.removeIf(p -> p.getUserExpenseName() == null);
 
-        Optional<UserExpenseCategory> creditCardCategoryOpt = userExpenseCategoryRepository
-                .findByUserIdAndUserExpenseCategoryNameIgnoreCase(userId, Constants.CREDIT_CARD_CATEGORY_NAME);
-        if (creditCardCategoryOpt.isEmpty()) {
-            logger.info("No '{}' category found for userId={}, skipping credit card estimates sync",
-                    Constants.CREDIT_CARD_CATEGORY_NAME, userId);
-            return new int[]{0, 0, 0};
-        }
-        Integer creditCardCategoryId = creditCardCategoryOpt.get().getUserExpenseCategoryId();
-
-        int inserted = 0, updated = 0, deactivated = 0;
-
-        // ── Group CC estimates by cardName and sum amounts ──────────────────
-        Map<String, BigDecimal> cardNameTotalAmountMap = new HashMap<>();
-        for (UserCreditCardEstimates cc : ccEstimates) {
-            if (cc.getCardName() == null || cc.getCardName().isBlank()) {
-                continue;
-            }
-            String cardNameLower = cc.getCardName().toLowerCase();
-            BigDecimal currentTotal = cardNameTotalAmountMap.getOrDefault(cardNameLower, BigDecimal.ZERO);
-            BigDecimal ccAmount = cc.getAmount() != null ? cc.getAmount() : BigDecimal.ZERO;
-            cardNameTotalAmountMap.put(cardNameLower, currentTotal.add(ccAmount));
+        Map<String, UserExpenses> matched = new HashMap<>();
+        for (String name : amounts.keySet()) take(plans, p -> p.getUserExpenseName().trim().equals(name)).ifPresent(p -> matched.put(name, p));
+        // The same expense typed with other capitals than last month
+        for (String name : amounts.keySet()) {
+            if (matched.containsKey(name)) continue;
+            take(plans, p -> p.getUserExpenseName().trim().equalsIgnoreCase(name)).ifPresent(p -> matched.put(name, p));
         }
 
-        // ── Pass 1: process each card (aggregated total) ────────────────────
-        for (Map.Entry<String, BigDecimal> entry : cardNameTotalAmountMap.entrySet()) {
-            String cardNameLower = entry.getKey();
-            BigDecimal totalAmount = entry.getValue();
-
-            // Retrieve original card name (with original casing) from the first match
-            String originalCardName = ccEstimates.stream()
-                    .filter(cc -> cc.getCardName() != null && cc.getCardName().toLowerCase().equals(cardNameLower))
-                    .map(UserCreditCardEstimates::getCardName)
-                    .findFirst()
-                    .orElse(cardNameLower);
-
-            Optional<UserExpenses> existingOpt = userExpensesRepository
-                    .findByUserIdAndUserExpenseNameIgnoreCaseAndUserExpenseCategoryId(
-                            userId, originalCardName, creditCardCategoryId);
-
-            if (existingOpt.isEmpty()) {
-                // INSERT
-                UserExpenses ue = new UserExpenses();
-                ue.setUserId(userId);
-                ue.setUserExpenseName(originalCardName);
-                ue.setUserExpenseCategoryId(creditCardCategoryId);
-                ue.setAmount(totalAmount);
-                ue.setPaid("N");
-                ue.setStatus("A");
-                ue.setLastUpdateTmstp(LocalDateTime.now());
-                userExpensesRepository.save(ue);
-                inserted++;
-                logger.debug("Inserted credit card user_expense '{}' with total amount {} for userId={}",
-                        originalCardName, totalAmount, userId);
+        amounts.forEach((name, amount) -> {
+            UserExpenses plan = matched.get(name);
+            if (plan == null) {
+                plan = new UserExpenses();
+                plan.setUserId(userId);
+                plan.setUserExpenseCategoryId(category);
+                counts[0]++;
+            } else if (name.equals(plan.getUserExpenseName()) && "A".equals(plan.getStatus()) && sameAmount(plan.getAmount(), amount)) {
+                return;
             } else {
-                // UPDATE if amount changed or record was inactive
-                UserExpenses ue = existingOpt.get();
-                boolean changed = false;
+                counts[1]++;
+            }
+            plan.setUserExpenseName(name);
+            plan.setAmount(amount);
+            plan.setStatus("A");
+            // A new month's bill is not paid yet, even when last month's was
+            plan.setPaid("N");
+            plan.setLastUpdateTmstp(LocalDateTime.now());
+            userExpensesRepository.save(plan);
+        });
 
-                if (!Objects.equals(ue.getAmount(), totalAmount)) {
-                    ue.setAmount(totalAmount);
-                    changed = true;
-                }
-                if (!"A".equals(ue.getStatus())) {
-                    ue.setStatus("A");
-                    changed = true;
-                }
-                if (changed) {
-                    ue.setLastUpdateTmstp(LocalDateTime.now());
-                    userExpensesRepository.save(ue);
-                    updated++;
-                    logger.debug("Updated credit card user_expense '{}' with total amount {} for userId={}",
-                            originalCardName, totalAmount, userId);
-                }
+        // What is left has no estimate any more
+        for (UserExpenses plan : plans) {
+            if ("A".equals(plan.getStatus()) || switchedOff.contains(plan.getUserExpenseName().trim().toLowerCase())) {
+                userExpensesRepository.delete(plan);
+                counts[2]++;
             }
         }
+    }
 
-        // ── Pass 2: tombstone – deactivate CC user_expenses with no matching estimate ──
-        Set<String> activeCardNames = cardNameTotalAmountMap.keySet();
+    private static Optional<UserExpenses> take(List<UserExpenses> plans, Predicate<UserExpenses> test) {
+        Optional<UserExpenses> found = plans.stream().filter(test).findFirst();
+        found.ifPresent(plans::remove);
+        return found;
+    }
 
-        List<UserExpenses> activeCcExpenses = userExpensesRepository
-                .findByUserIdAndStatusAndUserExpenseCategoryId(userId, "A", creditCardCategoryId);
-
-        for (UserExpenses ue : activeCcExpenses) {
-            if (ue.getUserExpenseName() == null) continue;
-            if (!activeCardNames.contains(ue.getUserExpenseName().toLowerCase())) {
-                userExpensesRepository.delete(ue);
-                deactivated++;
-                logger.debug("Deleted orphaned CC user_expense '{}' (no matching CC estimate) for userId={}",
-                        ue.getUserExpenseName(), userId);
-            }
-        }
-
-        logger.info("Credit card estimates sync for userId={}: inserted={}, updated={}, deleted={} (aggregated by card)",
-                userId, inserted, updated, deactivated);
-        return new int[]{inserted, updated, deactivated};
+    private static boolean sameAmount(BigDecimal a, BigDecimal b) {
+        return a == null || b == null ? a == b : a.compareTo(b) == 0;
     }
 
     private UserExpensesEstimatesResponse toResponse(UserExpensesEstimates e) {
