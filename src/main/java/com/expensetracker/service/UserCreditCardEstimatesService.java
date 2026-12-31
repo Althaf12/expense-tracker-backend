@@ -80,16 +80,6 @@ public class UserCreditCardEstimatesService {
     }
 
     /**
-     * Deletes all credit card estimates after they have been successfully
-     * synced to the user_expenses table. This is called by the monthly scheduler.
-     */
-    @Transactional
-    public void deleteAllCreditCardEstimates() {
-        repository.deleteAll();
-        logger.info("All credit card estimates deleted after successful monthly sync");
-    }
-
-    /**
      * Deletes all credit card estimates for a specific user after their
      * monthly cycle sync completes.
      */
