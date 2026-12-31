@@ -103,6 +103,19 @@ public class RecurringService {
         rules.delete(r);
     }
 
+    /** Marked as paid on the day it is due: adds it now, so the end of the day skips it. Paying twice adds it once. */
+    public RecurringView pay(String userId, Integer id) {
+        RecurringExpense r = rules.findByRecurringIdAndUserId(id, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Recurring expense not found"));
+        LocalDate today = LocalDate.now(clock);
+        if (!r.isActive() || RecurrenceDates.due(r, today, today).isEmpty()) {
+            throw new BadRequestException(r.getName() + " is not due today");
+        }
+        tx.execute(s -> post(r, today));
+        String category = categories.findById(r.getCategoryId()).map(UserExpenseCategory::getUserExpenseCategoryName).orElse(null);
+        return view(r, category, today);
+    }
+
     /**
      * Posts every occurrence due up to {@code today} that has not been posted, for every user. A rule never
      * posts for days before it was created or last edited (so resuming does not fill the paused weeks), and a

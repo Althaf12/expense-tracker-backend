@@ -38,6 +38,12 @@ public class RecurringController {
         return service.update(UserScope.requireCurrentUserId(), id, request);
     }
 
+    /** Adds today's occurrence to the expenses now instead of at the end of the day. */
+    @PostMapping("/{id}/pay")
+    public RecurringView pay(@PathVariable Integer id) {
+        return service.pay(UserScope.requireCurrentUserId(), id);
+    }
+
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(@PathVariable Integer id) {
         service.delete(UserScope.requireCurrentUserId(), id);
