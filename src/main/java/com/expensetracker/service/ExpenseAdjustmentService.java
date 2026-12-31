@@ -15,6 +15,7 @@ import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -29,6 +30,9 @@ import java.util.stream.Collectors;
  */
 @Service
 public class ExpenseAdjustmentService {
+
+    /** Newest date first; on the same day, the one added last comes first. */
+    private static final Sort LATEST_FIRST = Sort.by(Sort.Direction.DESC, "adjustmentDate", "expenseAdjustmentsId");
 
     private static final Logger logger = LoggerFactory.getLogger(ExpenseAdjustmentService.class);
 
@@ -199,7 +203,7 @@ public class ExpenseAdjustmentService {
 
         validateUserExists(userId);
 
-        PageRequest pageRequest = PageRequest.of(Math.max(0, page), size);
+        PageRequest pageRequest = PageRequest.of(Math.max(0, page), size, LATEST_FIRST);
         Page<ExpenseAdjustment> adjustmentPage = adjustmentRepository.findByUserId(userId, pageRequest);
 
         List<ExpenseAdjustmentResponse> responses = mapToResponses(adjustmentPage.getContent());
@@ -215,7 +219,7 @@ public class ExpenseAdjustmentService {
         // Validate expense belongs to user
         Expense expense = validateExpenseForUser(expenseId, userId);
 
-        List<ExpenseAdjustment> adjustments = adjustmentRepository.findByExpensesId(expenseId);
+        List<ExpenseAdjustment> adjustments = adjustmentRepository.findByExpensesId(expenseId, LATEST_FIRST);
         return adjustments.stream()
                 .map(adj -> mapToResponse(adj, expense))
                 .collect(Collectors.toList());
@@ -234,7 +238,7 @@ public class ExpenseAdjustmentService {
 
         validateUserExists(userId);
 
-        PageRequest pageRequest = PageRequest.of(Math.max(0, page), size);
+        PageRequest pageRequest = PageRequest.of(Math.max(0, page), size, LATEST_FIRST);
         Page<ExpenseAdjustment> adjustmentPage = adjustmentRepository
                 .findByUserIdAndAdjustmentDateBetween(userId, start, end, pageRequest);
 

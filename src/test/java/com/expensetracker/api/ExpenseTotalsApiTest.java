@@ -90,4 +90,30 @@ class ExpenseTotalsApiTest extends ApiTestBase {
         assertThat(get(user, "/api/user/" + user + "/current-balance").body().get("currentClosingBalance").decimalValue())
                 .isEqualByComparingTo("-40.00");
     }
+
+    @Test
+    void adjustmentsComeLatestFirst() throws Exception {
+        String user = signedIn();
+        int id = add(user, "Shoes", "100.00", category(user, "Shopping"), LocalDate.of(2026, 10, 1), List.of());
+        List<Integer> added = new java.util.ArrayList<>();
+        for (int day : new int[]{5, 20, 1, 20}) {
+            Reply r = post(user, "/api/expense-adjustment", Map.of("expensesId", id, "userId", user, "adjustmentType", "REFUND",
+                    "adjustmentAmount", "1.00", "adjustmentDate", LocalDate.of(2026, 10, day).toString(), "status", "COMPLETED"));
+            assertThat(r.status()).as(r.text()).isLessThan(300);
+            added.add(r.body().get("expenseAdjustmentsId").asInt());
+        }
+        List<Integer> latestFirst = List.of(added.get(3), added.get(1), added.get(0), added.get(2));
+        Reply all = get(user, "/api/expense-adjustment/user/" + user + "?page=0&size=10");
+        assertThat(ids(all.body().get("content"))).isEqualTo(latestFirst);
+        assertThat(ids(get(user, "/api/expense-adjustment/expense/" + user + "/" + id).body())).isEqualTo(latestFirst);
+        Reply range = post(user, "/api/expense-adjustment/range?page=0&size=10",
+                Map.of("userId", user, "startDate", "2026-10-02", "endDate", "2026-10-31"));
+        assertThat(ids(range.body().get("content"))).isEqualTo(latestFirst.subList(0, 3));
+    }
+
+    private static List<Integer> ids(tools.jackson.databind.JsonNode rows) {
+        List<Integer> out = new java.util.ArrayList<>();
+        for (var row : rows) out.add(row.get("expenseAdjustmentsId").asInt());
+        return out;
+    }
 }
