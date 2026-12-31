@@ -35,6 +35,10 @@ public class IncomeEstimates {
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd")
     private LocalDate receivedDate;
 
+    /** The day the user chose; the 31st stays the 31st after a shorter month. */
+    @Column(name = "received_day", columnDefinition = "TINYINT")
+    private Integer receivedDay;
+
     @Column(name = "last_update_tmstp", nullable = false)
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd'T'HH:mm:ss")
     private LocalDateTime lastUpdateTmstp;

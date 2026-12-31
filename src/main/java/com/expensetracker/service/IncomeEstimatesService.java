@@ -14,8 +14,15 @@ import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.Month;
+import java.time.YearMonth;
+import java.time.format.TextStyle;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Locale;
 import java.util.stream.Collectors;
 
 @Service
@@ -25,12 +32,15 @@ public class IncomeEstimatesService {
 
     private final IncomeEstimatesRepository incomeEstimatesRepository;
     private final IncomeRepository incomeRepository;
+    private final Clock clock;
 
     @Autowired
     public IncomeEstimatesService(IncomeEstimatesRepository incomeEstimatesRepository,
-                                  IncomeRepository incomeRepository) {
+                                  IncomeRepository incomeRepository,
+                                  Clock clock) {
         this.incomeEstimatesRepository = incomeEstimatesRepository;
         this.incomeRepository = incomeRepository;
+        this.clock = clock;
     }
 
     // ─── Find All ─────────────────────────────────────────────────────────────
@@ -60,6 +70,7 @@ public class IncomeEstimatesService {
                 ? request.getSource().trim() : "Salary");
         estimate.setAmount(request.getAmount());
         estimate.setReceivedDate(request.getReceivedDate());
+        estimate.setReceivedDay(request.getReceivedDate().getDayOfMonth());
         estimate.setMonth(request.getMonth().trim());
         estimate.setYear(request.getYear());
         estimate.setLastUpdateTmstp(LocalDateTime.now());
@@ -87,6 +98,7 @@ public class IncomeEstimatesService {
         }
         if (request.getReceivedDate() != null) {
             estimate.setReceivedDate(request.getReceivedDate());
+            estimate.setReceivedDay(request.getReceivedDate().getDayOfMonth());
         }
         if (request.getMonth() != null && !request.getMonth().isBlank()) {
             estimate.setMonth(request.getMonth().trim());
@@ -114,39 +126,21 @@ public class IncomeEstimatesService {
     // ─── Monthly Sync: IncomeEstimates → Income ───────────────────────────────
 
     /**
-     * Monthly sync: copies every row in income_estimates to the income table
-     * for all users. Income estimates are NOT deleted after sync - they are preserved
-     * for user reference and future planning.
-     *
-     * The "incomes" cache is evicted after this method returns so users receive
-     * fresh income data on their next request.
+     * Runs on the 1st: copies the income estimates of every user to their income and moves each
+     * estimate on to the next month, so that it is ready to be copied again. Estimates for a
+     * later month wait for that month.
      *
      * @return number of income records inserted
      */
+    @Transactional
     @CacheEvict(cacheNames = "incomes", allEntries = true)
     public int syncAllIncomeEstimatesToIncome() {
-        int inserted = copyIncomeEstimatesToIncome();
-        logger.info("Income estimates sync complete: {} records copied to income table (estimates preserved)", inserted);
-        return inserted;
-    }
-
-    /**
-     * Monthly sync for a single user: copies that user's income_estimates rows
-     * to the income table. Estimates are preserved after the copy.
-     *
-     * @param userId the user to sync
-     * @return number of income records inserted
-     */
-    @Transactional
-    @CacheEvict(cacheNames = "incomes", allEntries = true)
-    public int syncIncomeEstimatesForUser(String userId) {
-        List<IncomeEstimates> userEstimates = incomeEstimatesRepository.findByUserIdOrderByYearDescMonthAsc(userId);
-        if (userEstimates.isEmpty()) {
-            logger.info("No income estimates found for userId={}", userId);
-            return 0;
-        }
+        YearMonth now = YearMonth.now(clock);
         int count = 0;
-        for (IncomeEstimates estimate : userEstimates) {
+        for (IncomeEstimates estimate : incomeEstimatesRepository.findAll()) {
+            YearMonth month = monthOf(estimate);
+            if (month.isAfter(now)) continue;
+
             Income income = new Income();
             income.setUserId(estimate.getUserId());
             income.setSource(estimate.getSource());
@@ -157,42 +151,32 @@ public class IncomeEstimatesService {
             income.setLastUpdateTmstp(LocalDateTime.now());
             incomeRepository.save(income);
             count++;
-            logger.debug("Copied income estimate id={} to income for userId={}", estimate.getIncomeEstimatesId(), userId);
+
+            YearMonth next = month.plusMonths(1);
+            moveTo(estimate, month, next.isBefore(now) ? now : next);
+            incomeEstimatesRepository.save(estimate);
         }
-        logger.info("Copied {} income estimate(s) to income table for userId={}", count, userId);
+        logger.info("Income estimates sync complete: {} records copied to income, estimates moved to the next month", count);
         return count;
     }
 
-    /**
-     * Copies all income_estimates rows into the income table.
-     * Income estimates are preserved after the copy.
-     */
-    @Transactional
-    public int copyIncomeEstimatesToIncome() {
-        List<IncomeEstimates> allEstimates = incomeEstimatesRepository.findAll();
-        if (allEstimates.isEmpty()) {
-            logger.info("No income estimates found to sync");
-            return 0;
-        }
-
-        int count = 0;
-        for (IncomeEstimates estimate : allEstimates) {
-            Income income = new Income();
-            income.setUserId(estimate.getUserId());
-            income.setSource(estimate.getSource());
-            income.setAmount(estimate.getAmount());
-            income.setReceivedDate(estimate.getReceivedDate());
-            income.setMonth(estimate.getMonth());
-            income.setYear(estimate.getYear());
-            income.setLastUpdateTmstp(LocalDateTime.now());
-            incomeRepository.save(income);
-            count++;
-            logger.debug("Copied income estimate id={} to income for userId={}", estimate.getIncomeEstimatesId(), estimate.getUserId());
-        }
-        logger.info("Copied {} income estimate(s) to income table", count);
-        return count;
+    private static void moveTo(IncomeEstimates estimate, YearMonth from, YearMonth to) {
+        LocalDate date = estimate.getReceivedDate();
+        int day = estimate.getReceivedDay() != null ? estimate.getReceivedDay() : date.getDayOfMonth();
+        // The date may lie in another month than the one it counts for; that distance stays
+        YearMonth received = YearMonth.from(date).plusMonths(ChronoUnit.MONTHS.between(from, to));
+        estimate.setReceivedDate(received.atDay(Math.min(day, received.lengthOfMonth())));
+        estimate.setMonth(to.getMonth().getDisplayName(TextStyle.FULL, Locale.ENGLISH));
+        estimate.setYear(to.getYear());
     }
 
+    private static YearMonth monthOf(IncomeEstimates estimate) {
+        try {
+            return YearMonth.of(estimate.getYear(), Month.valueOf(estimate.getMonth().trim().toUpperCase(Locale.ENGLISH)));
+        } catch (IllegalArgumentException notAMonthName) {
+            return YearMonth.from(estimate.getReceivedDate());
+        }
+    }
 
     // ─── Helpers ─────────────────────────────────────────────────────────────
 
