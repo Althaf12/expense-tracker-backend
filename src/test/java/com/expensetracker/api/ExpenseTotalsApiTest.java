@@ -63,4 +63,31 @@ class ExpenseTotalsApiTest extends ApiTestBase {
         assertThat(monthTotal.status()).as(monthTotal.text()).isEqualTo(200);
         assertThat(monthTotal.body().get("totalAmount").decimalValue()).isEqualByComparingTo("2169.00");
     }
+
+    @Test
+    void deletingAnExpenseDeletesItsAdjustmentsToo() throws Exception {
+        String user = signedIn();
+        LocalDate today = LocalDate.now();
+        int food = category(user, "Food");
+        int id = add(user, "Returned", "100.00", food, today, List.of());
+        int kept = add(user, "Kept", "50.00", food, today, List.of());
+        for (Object[] a : new Object[][]{{id, "COMPLETED"}, {id, "PENDING"}, {kept, "COMPLETED"}}) {
+            Reply r = post(user, "/api/expense-adjustment", Map.of("expensesId", a[0], "userId", user, "adjustmentType", "REFUND",
+                    "adjustmentAmount", "10.00", "adjustmentDate", today.toString(), "status", a[1]));
+            assertThat(r.status()).as(r.text()).isLessThan(300);
+        }
+
+        String stranger = signedIn();
+        assertThat(post(stranger, "/api/expense/delete", Map.of("userId", stranger, "expensesId", id)).status()).isEqualTo(404);
+        assertThat(get(user, "/api/expense-adjustment/expense/" + user + "/" + id).body()).hasSize(2);
+
+        Reply deleted = post(user, "/api/expense/delete", Map.of("userId", user, "expensesId", id));
+        assertThat(deleted.status()).as(deleted.text()).isEqualTo(200);
+        assertThat(month(user, today, Map.of()).body().get("content")).singleElement()
+                .satisfies(e -> assertThat(e.get("expensesId").asInt()).isEqualTo(kept));
+        assertThat(get(user, "/api/expense-adjustment/expense/" + user + "/" + kept).body()).hasSize(1);
+        // 0 + no income - (50 - 10): nothing of the deleted refund is left in the balance
+        assertThat(get(user, "/api/user/" + user + "/current-balance").body().get("currentClosingBalance").decimalValue())
+                .isEqualByComparingTo("-40.00");
+    }
 }
