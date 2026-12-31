@@ -13,7 +13,7 @@ import org.springframework.stereotype.Component;
  * <p>Order:</p>
  * <ol>
  *   <li>UserExpensesEstimates (+ CreditCardEstimates) → user_expenses</li>
- *   <li>IncomeEstimates → income (estimates are preserved, CC estimates are deleted)</li>
+ *   <li>IncomeEstimates → income (estimates move to the next month)</li>
  * </ol>
  *
  * <p>Runs at 00:01 on the 1st of every month (one minute after MonthlyBalanceScheduler).</p>
@@ -45,7 +45,7 @@ public class EstimatesScheduler {
             // 1. Expense estimates + credit card estimates → user_expenses (CC estimates deleted after)
             userExpensesEstimatesService.syncAllUsersEstimatesToUserExpenses();
 
-            // 2. Income estimates → income (estimates preserved)
+            // 2. Income estimates → income (estimates move to the next month)
             int incomeCount = incomeEstimatesService.syncAllIncomeEstimatesToIncome();
 
             logger.info("EstimatesScheduler complete: income records copied={}", incomeCount);
