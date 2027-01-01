@@ -16,5 +16,8 @@ public interface IncomeRepository extends JpaRepository<Income, Integer>, JpaSpe
     Page<Income> findByUserIdAndReceivedDateBetween(String userId, LocalDate start, LocalDate end, Pageable pageable);
     List<Income> findByUserId(String userId);
     Page<Income> findByUserId(String userId, Pageable pageable);
+    @org.springframework.data.jpa.repository.Query("SELECT COALESCE(SUM(i.amount), 0) FROM Income i WHERE i.userId = :userId AND i.receivedDate <= :until")
+    java.math.BigDecimal totalUntil(@org.springframework.data.repository.query.Param("userId") String userId,
+                                    @org.springframework.data.repository.query.Param("until") LocalDate until);
     void deleteByUserId(String userId);
 }

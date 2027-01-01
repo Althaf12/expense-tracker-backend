@@ -57,6 +57,11 @@ public class Expense {
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd")
     private LocalDate expenseDate;
 
+    /** The bank statement line it came from or was matched with; null when there is none. */
+    @Column(name = "bank_ref", length = 64)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String bankRef;
+
     @PrePersist
     public void prePersist() {
         if (this.lastUpdateTmstp == null) {

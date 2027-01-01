@@ -144,6 +144,32 @@ public class RecurringService {
         return added;
     }
 
+    /** A payment of a recurring expense that is not in the expenses yet. */
+    public record Unposted(Integer recurringId, String name, Integer categoryId, LocalDate date) {}
+
+    /** The payment of exactly this amount, due within {@code days} of the day, that has not been posted yet. */
+    public List<Unposted> unposted(String userId, java.math.BigDecimal amount, LocalDate day, int days) {
+        List<Unposted> out = new ArrayList<>();
+        for (RecurringExpense r : rules.findByUserIdOrderByName(userId)) {
+            if (!r.isActive() || r.getAmount().compareTo(amount) != 0) continue;
+            LocalDate since = (r.getUpdatedAt() != null ? r.getUpdatedAt() : r.getCreatedAt()).toLocalDate();
+            LocalDate from = since.isAfter(day.minusDays(days)) ? since : day.minusDays(days);
+            LocalDate to = day.plusDays(days);
+            List<LocalDate> posted = postings.postedBetween(r.getRecurringId(), from, to);
+            for (LocalDate due : RecurrenceDates.due(r, from, to)) {
+                if (!posted.contains(due)) out.add(new Unposted(r.getRecurringId(), r.getName(), r.getCategoryId(), due));
+            }
+        }
+        return out;
+    }
+
+    /** Marks an occurrence as paid by an expense that exists already, so that it is not added again. */
+    public boolean paidBy(Integer recurringId, LocalDate date, Integer expenseId) {
+        if (postings.claim(recurringId, date) == 0) return false;
+        postings.attach(recurringId, date, expenseId);
+        return true;
+    }
+
     private boolean post(RecurringExpense r, LocalDate date) {
         if (postings.claim(r.getRecurringId(), date) == 0) return false;
         ExpenseRequest req = new ExpenseRequest();
@@ -178,10 +204,15 @@ public class RecurringService {
                 monthlyExact(r).setScale(2, RoundingMode.HALF_UP), r.getType(), paymentsLeft(r, from), nextMonthDates);
     }
 
-    /** The given day, or the day after it when that day's occurrence was posted already. */
+    /** The given day, or the day after the payments from it on that are in the expenses already (a bank can take one early). */
     private LocalDate firstUnposted(RecurringExpense r, LocalDate day) {
-        boolean posted = r.getRecurringId() != null && !postings.postedBetween(r.getRecurringId(), day, day).isEmpty();
-        return posted ? day.plusDays(1) : day;
+        if (r.getRecurringId() == null) return day;
+        LocalDate from = day;
+        for (LocalDate posted : postings.postedBetween(r.getRecurringId(), day, day.plusDays(31)).stream().sorted().toList()) {
+            if (!posted.equals(RecurrenceDates.next(r, from.minusDays(1)))) break;
+            from = posted.plusDays(1);
+        }
+        return from;
     }
 
     /** Null without an end date, or with one too far away to be a number of payments. */

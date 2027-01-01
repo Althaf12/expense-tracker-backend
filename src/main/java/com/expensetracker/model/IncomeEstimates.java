@@ -49,6 +49,10 @@ public class IncomeEstimates {
     @Column(name = "year", nullable = false)
     private Integer year;
 
+    /** The income that came in for it this month; it is then not copied again on the 1st. */
+    @Column(name = "received_income_id")
+    private Integer receivedIncomeId;
+
     @PrePersist
     public void prePersist() {
         if (this.lastUpdateTmstp == null) {

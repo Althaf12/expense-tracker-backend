@@ -24,6 +24,15 @@ public class BankStatementImportResult {
     /** Number of transactions skipped (zero-amount or unresolvable). */
     private int skippedCount;
 
+    /** Lines that were in the app already, so nothing was added for them. */
+    private int alreadyThere;
+
+    /** The last day of the statement. */
+    private java.time.LocalDate statementDate;
+
+    /** What the app has as the bank balance on that day, after this import. */
+    private BigDecimal bankBalance;
+
     /** Informational / warning messages produced during the import. */
     private List<String> messages;
 

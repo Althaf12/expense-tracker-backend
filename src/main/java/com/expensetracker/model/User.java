@@ -37,6 +37,16 @@ public class User {
     @Column(name = "current_closing_balance", precision = 10, scale = 2)
     private BigDecimal currentClosingBalance = BigDecimal.ZERO;
 
+    /** What the bank balance counts from: it is this plus every income, minus every expense, plus every refund. */
+    @Column(name = "bank_opening", nullable = false, precision = 12, scale = 2)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private BigDecimal bankOpening = BigDecimal.ZERO;
+
+    /** The last line of the last statement that was added. */
+    @Column(name = "statement_ref", length = 64)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String statementRef;
+
     @PrePersist
     public void prePersist() {
         if (this.createdAt == null) {

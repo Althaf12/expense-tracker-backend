@@ -267,9 +267,9 @@ public class ExpenseController {
      *   <li>{@code storePassword}    – {@code true}  → encrypt and save the supplied password to DB (optional, default false)</li>
      * </ul>
      */
-    /** Parsing a PDF is the heaviest thing this app does, so each user gets a bounded number per hour. */
+    /** Parsing a PDF is the heaviest thing this app does, so each user gets a bounded number per hour. Checking counts too. */
     private static final com.expensetracker.security.RateLimiter STATEMENT_IMPORTS =
-            new com.expensetracker.security.RateLimiter(20, 60 * 60_000L);
+            new com.expensetracker.security.RateLimiter(40, 60 * 60_000L);
 
     @PostMapping(value = "/import/hdfc", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<?> importHdfcBankStatement(
@@ -277,7 +277,8 @@ public class ExpenseController {
             @RequestParam("userId")                                     String userId,
             @RequestParam(value = "password",          required = false) String password,
             @RequestParam(value = "useStoredPassword", defaultValue = "false") boolean useStoredPassword,
-            @RequestParam(value = "storePassword",     defaultValue = "false") boolean storePassword) {
+            @RequestParam(value = "storePassword",     defaultValue = "false") boolean storePassword,
+            @RequestParam(value = "choices",           required = false) String choices) {
 
         logger.debug("importHdfcBankStatement called: userId={}, useStoredPassword={}, storePassword={}",
                 userId, useStoredPassword, storePassword);
@@ -302,11 +303,38 @@ public class ExpenseController {
         }
 
         BankStatementImportResult result = bankStatementImportService
-                .importStatement(file, userId, password, useStoredPassword, storePassword);
+                .importStatement(file, userId, password, useStoredPassword, storePassword, parseChoices(choices));
 
         logger.info("HDFC import complete for userId={}: expensesAdded={}, incomesAdded={}, skipped={}",
                 userId, result.getExpensesAdded(), result.getIncomesAdded(), result.getSkippedCount());
 
         return ResponseEntity.ok(result);
+    }
+
+    /** What a statement would add, with the entries the app has already. Changes nothing. */
+    @PostMapping(value = "/import/hdfc/preview", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<?> previewHdfcBankStatement(
+            @RequestParam("file")                                       MultipartFile file,
+            @RequestParam("userId")                                     String userId,
+            @RequestParam(value = "password",          required = false) String password,
+            @RequestParam(value = "useStoredPassword", defaultValue = "false") boolean useStoredPassword) {
+        if (userId == null || userId.isBlank()) throw new BadRequestException("userId is required");
+        if (file == null || file.isEmpty()) throw new BadRequestException("A non-empty PDF file is required");
+        if (!STATEMENT_IMPORTS.tryAcquire(userId)) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS)
+                    .body(java.util.Map.of("message", "Too many statement imports. Try again in an hour."));
+        }
+        return ResponseEntity.ok(bankStatementImportService.preview(file, userId, password, useStoredPassword));
+    }
+
+    private static final tools.jackson.databind.json.JsonMapper CHOICES = tools.jackson.databind.json.JsonMapper.builder().build();
+
+    private static java.util.Map<String, String> parseChoices(String json) {
+        if (json == null || json.isBlank()) return null;
+        try {
+            return CHOICES.readValue(json, new tools.jackson.core.type.TypeReference<java.util.Map<String, String>>() {});
+        } catch (tools.jackson.core.JacksonException e) {
+            throw new BadRequestException("choices must be a JSON object of statement lines");
+        }
     }
 }

@@ -38,26 +38,20 @@ public class MonthlyBalanceService {
     private static final Logger logger = LoggerFactory.getLogger(MonthlyBalanceService.class);
 
     private final MonthlyBalanceRepository monthlyBalanceRepository;
-    private final IncomeRepository incomeRepository;
-    private final ExpenseRepository expenseRepository;
-    private final ExpenseAdjustmentRepository adjustmentRepository;
     private final UserRepository userRepository;
-    private final UserPreferencesService userPreferencesService;
+    private final CurrentBalanceUpdateService currentBalanceUpdateService;
+    private final java.time.Clock clock;
     private final ClosingBalanceService closingBalanceService;
 
     public MonthlyBalanceService(MonthlyBalanceRepository monthlyBalanceRepository,
-                                 IncomeRepository incomeRepository,
-                                 ExpenseRepository expenseRepository,
-                                 ExpenseAdjustmentRepository adjustmentRepository,
                                  UserRepository userRepository,
-                                 UserPreferencesService userPreferencesService,
+                                 CurrentBalanceUpdateService currentBalanceUpdateService,
+                                 java.time.Clock clock,
                                  ClosingBalanceService closingBalanceService) {
         this.monthlyBalanceRepository = monthlyBalanceRepository;
-        this.incomeRepository = incomeRepository;
-        this.expenseRepository = expenseRepository;
-        this.adjustmentRepository = adjustmentRepository;
         this.userRepository = userRepository;
-        this.userPreferencesService = userPreferencesService;
+        this.currentBalanceUpdateService = currentBalanceUpdateService;
+        this.clock = clock;
         this.closingBalanceService = closingBalanceService;
     }
 
@@ -123,7 +117,12 @@ public class MonthlyBalanceService {
         if (openingBalance != null) {
             mb.setOpeningBalance(openingBalance);
         }
+        // Correcting the month that closed last moves today's balance with it
+        BigDecimal correction = BigDecimal.ZERO;
         if (closingBalance != null) {
+            if (YearMonth.of(year, month).equals(YearMonth.now(clock).minusMonths(1))) {
+                correction = closingBalance.subtract(mb.getClosingBalance() != null ? mb.getClosingBalance() : BigDecimal.ZERO);
+            }
             mb.setClosingBalance(closingBalance);
         }
 
@@ -133,7 +132,10 @@ public class MonthlyBalanceService {
         logger.info("Updated monthly balance for userId={} for {}-{}: opening={}, closing={}",
                 userId, year, month, mb.getOpeningBalance(), mb.getClosingBalance());
         MonthlyBalance saved = monthlyBalanceRepository.save(mb);
-        closingBalanceService.recalculate(userId);
+        if (correction.signum() != 0) {
+            BigDecimal by = correction;
+            userRepository.findById(userId).ifPresent(u -> currentBalanceUpdateService.shiftBankOpening(u, by));
+        }
         return saved;
     }
 
@@ -144,32 +146,6 @@ public class MonthlyBalanceService {
         if (!userRepository.existsByUserId(userId.trim())) {
             throw new UserNotFoundException(userId);
         }
-    }
-
-    private BigDecimal totalIncomeForMonth(String userId, YearMonth ym) {
-        LocalDate start = ym.atDay(1);
-        LocalDate end = ym.atEndOfMonth();
-        List<Income> incomes = incomeRepository.findByUserIdAndReceivedDateBetween(userId, start, end);
-        return incomes.stream()
-                .map(i -> i.getAmount() == null ? BigDecimal.ZERO : i.getAmount())
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-    }
-
-    private BigDecimal totalExpensesForMonth(String userId, YearMonth ym) {
-        LocalDate start = ym.atDay(1);
-        LocalDate end = ym.atEndOfMonth();
-        List<Expense> expenses = expenseRepository.findByUserIdAndExpenseDateBetween(userId, start, end);
-        BigDecimal totalExpenses = expenses.stream()
-                .map(e -> e.getExpenseAmount() == null ? BigDecimal.ZERO : e.getExpenseAmount())
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-        // Subtract completed adjustments (refunds/cashbacks/reversals)
-        BigDecimal totalAdjustments = adjustmentRepository.getTotalCompletedAdjustmentsForUserInRange(userId, start, end);
-        if (totalAdjustments == null) {
-            totalAdjustments = BigDecimal.ZERO;
-        }
-
-        return totalExpenses.subtract(totalAdjustments).max(BigDecimal.ZERO);
     }
 
     private BigDecimal previousMonthClosingBalance(String userId, YearMonth targetMonth) {
@@ -189,26 +165,10 @@ public class MonthlyBalanceService {
             return existing.get();
         }
 
-        // Determine which month to use for incomes based on user's preference
-        YearMonth incomesMonthToUse = targetMonth.minusMonths(1); // default previous month
-        try {
-            Optional<UserPreferences> prefsOpt = userPreferencesService.findByUserId(userId);
-            if (prefsOpt.isPresent()) {
-                UserPreferences prefs = prefsOpt.get();
-                String incomeMonthPref = prefs.getIncomeMonth();
-                if (incomeMonthPref != null && incomeMonthPref.equalsIgnoreCase("C")) {
-                    incomesMonthToUse = targetMonth; // current month incomes
-                }
-            }
-        } catch (Exception ex) {
-            logger.warn("Failed to read user preferences for user {}. Falling back to previous month incomes.", userId, ex);
-        }
-
         BigDecimal opening = previousMonthClosingBalance(userId, targetMonth);
-        BigDecimal income = totalIncomeForMonth(userId, incomesMonthToUse);
-        BigDecimal expenses = totalExpensesForMonth(userId, targetMonth);
-
-        BigDecimal closing = opening.add(income).subtract(expenses);
+        // From the bank balance, so that entries made after an earlier month closed are not lost
+        BigDecimal closing = userRepository.findById(userId)
+                .map(u -> currentBalanceUpdateService.budget(u, targetMonth)).orElse(opening);
 
         MonthlyBalance mb = new MonthlyBalance();
         mb.setUserId(userId);
@@ -217,8 +177,8 @@ public class MonthlyBalanceService {
         mb.setOpeningBalance(opening);
         mb.setClosingBalance(closing);
 
-        logger.info("Generated monthly balance for userId {} for {}-{} (income used from {}-{}): opening={}, income={}, expenses={}, closing= {}",
-                userId, targetMonth.getYear(), targetMonth.getMonthValue(), incomesMonthToUse.getYear(), incomesMonthToUse.getMonthValue(), opening, income, expenses, closing);
+        logger.info("Generated monthly balance for userId {} for {}-{}: opening={}, closing={}",
+                userId, targetMonth.getYear(), targetMonth.getMonthValue(), opening, closing);
         MonthlyBalance saved = monthlyBalanceRepository.save(mb);
         closingBalanceService.recalculate(userId);
         return saved;
