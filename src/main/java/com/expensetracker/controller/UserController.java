@@ -31,18 +31,21 @@ public class UserController {
     private final UserPreferencesService userPreferencesService;
     private final PlannedExpensesService plannedExpensesService;
     private final MonthlyBalanceService monthlyBalanceService;
+    private final com.expensetracker.service.BalanceService balanceService;
 
     @Autowired
     public UserController(UserService userService,
                           UserExpenseCategoryService userExpenseCategoryService,
                           UserPreferencesService userPreferencesService,
                           @Qualifier("adminPlannedExpensesService") PlannedExpensesService plannedExpensesService,
-                          MonthlyBalanceService monthlyBalanceService) {
+                          MonthlyBalanceService monthlyBalanceService,
+                          com.expensetracker.service.BalanceService balanceService) {
         this.userService = userService;
         this.userExpenseCategoryService = userExpenseCategoryService;
         this.userPreferencesService = userPreferencesService;
         this.plannedExpensesService = plannedExpensesService;
         this.monthlyBalanceService = monthlyBalanceService;
+        this.balanceService = balanceService;
     }
 
     @PostMapping("")
@@ -142,7 +145,7 @@ public class UserController {
     }
 
     /**
-     * Returns the latest current_closing_balance for a user.
+     * The balances of a user, always up to date.
      * Example: GET /api/user/{userId}/current-balance
      */
     @GetMapping("/{userId}/current-balance")
@@ -150,17 +153,14 @@ public class UserController {
         if (userId == null || userId.isBlank()) {
             throw new BadRequestException("userId is required");
         }
-        var opt = userService.findById(userId.trim());
-        if (opt.isEmpty()) {
-            throw new UserNotFoundException(userId);
-        }
-        User user = opt.get();
-        logger.info("getCurrentClosingBalance called for userId={}, balance={}", userId, user.getCurrentClosingBalance());
-        return ResponseEntity.ok(Map.of(
-                "userId", user.getUserId(),
-                "currentClosingBalance", user.getCurrentClosingBalance() != null
-                        ? user.getCurrentClosingBalance()
-                        : java.math.BigDecimal.ZERO
-        ));
+        return ResponseEntity.ok(balanceService.of(userId.trim()));
+    }
+
+    public record BankBalanceRequest(java.math.BigDecimal amount, java.time.LocalDate asOf) {}
+
+    /** Sets the real bank balance of today, or of the end of {@code asOf}. */
+    @PutMapping("/{userId}/bank-balance")
+    public ResponseEntity<?> setBankBalance(@PathVariable String userId, @RequestBody BankBalanceRequest request) {
+        return ResponseEntity.ok(balanceService.setBank(userId.trim(), request.amount(), request.asOf()));
     }
 }

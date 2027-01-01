@@ -24,6 +24,8 @@ public interface ExpenseRepository extends JpaRepository<Expense, Integer>, JpaS
             + "WHERE e.userId = :userId AND e.expenseDate BETWEEN :start AND :end ORDER BY e.expenseDate DESC, e.expensesId DESC")
     List<Object[]> findAnalyticsRows(@Param("userId") String userId, @Param("start") LocalDate start,
                                      @Param("end") LocalDate end, Pageable limit);
+    @Query("SELECT COALESCE(SUM(e.expenseAmount), 0) FROM Expense e WHERE e.userId = :userId AND e.expenseDate <= :until")
+    java.math.BigDecimal totalUntil(@Param("userId") String userId, @Param("until") LocalDate until);
     void deleteByUserId(String userId);
     boolean existsByUserExpenseCategoryId(Integer userExpenseCategoryId);
     @Query("SELECT DISTINCT e.userExpenseCategoryId FROM Expense e WHERE e.userId = :userId AND e.userExpenseCategoryId IS NOT NULL")

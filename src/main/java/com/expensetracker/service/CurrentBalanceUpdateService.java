@@ -1,11 +1,9 @@
 package com.expensetracker.service;
 
 import com.expensetracker.model.User;
-import com.expensetracker.model.UserPreferences;
 import com.expensetracker.repository.ExpenseAdjustmentRepository;
 import com.expensetracker.repository.ExpenseRepository;
 import com.expensetracker.repository.IncomeRepository;
-import com.expensetracker.repository.MonthlyBalanceRepository;
 import com.expensetracker.repository.UserRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,14 +19,13 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Service to update current_closing_balance for all users based on their
- * income month preference (P or C). This runs monthly after the monthly
- * balance snapshot has been created.
+ * The two balances, and the denormalized {@code current_closing_balance} that keeps the second one.
  *
- * <p>Formula depends on user's income month preference:</p>
  * <ul>
- *   <li><b>P (Previous month):</b> prev_month_closing + prev_month_income - current_month_expenses</li>
- *   <li><b>C (Current month):</b> prev_month_closing + current_month_income - current_month_expenses</li>
+ *   <li><b>Bank balance:</b> what the bank shows. Every income, expense and refund counts on its own date, whatever
+ *       its month and however late it was entered: {@code bank_opening + incomes - expenses + refunds}.</li>
+ *   <li><b>Current balance (the budget):</b> the same, up to the end of this month, but with the income month
+ *       preference P (previous) the income received this month is kept aside for the next one.</li>
  * </ul>
  */
 @Service
@@ -37,25 +34,25 @@ public class CurrentBalanceUpdateService {
     private static final Logger logger = LoggerFactory.getLogger(CurrentBalanceUpdateService.class);
 
     private final UserRepository userRepository;
-    private final MonthlyBalanceRepository monthlyBalanceRepository;
     private final IncomeRepository incomeRepository;
     private final ExpenseRepository expenseRepository;
     private final ExpenseAdjustmentRepository adjustmentRepository;
     private final UserPreferencesService userPreferencesService;
+    private final java.time.Clock clock;
 
     @Autowired
     public CurrentBalanceUpdateService(UserRepository userRepository,
-                                      MonthlyBalanceRepository monthlyBalanceRepository,
                                       IncomeRepository incomeRepository,
                                       ExpenseRepository expenseRepository,
                                       ExpenseAdjustmentRepository adjustmentRepository,
-                                      UserPreferencesService userPreferencesService) {
+                                      UserPreferencesService userPreferencesService,
+                                      java.time.Clock clock) {
         this.userRepository = userRepository;
-        this.monthlyBalanceRepository = monthlyBalanceRepository;
         this.incomeRepository = incomeRepository;
         this.expenseRepository = expenseRepository;
         this.adjustmentRepository = adjustmentRepository;
         this.userPreferencesService = userPreferencesService;
+        this.clock = clock;
     }
 
     /**
@@ -101,68 +98,54 @@ public class CurrentBalanceUpdateService {
             return;
         }
 
-        // Get user's income month preference (default to P if not set)
-        String incomeMonth = "P"; // default
-        Optional<UserPreferences> prefsOpt = userPreferencesService.findByUserId(userId);
-        if (prefsOpt.isPresent() && prefsOpt.get().getIncomeMonth() != null) {
-            incomeMonth = prefsOpt.get().getIncomeMonth();
-        }
-
-        YearMonth now = YearMonth.now();
-        YearMonth prevMonth = now.minusMonths(1);
-
-        // 1. Previous month closing balance
-        BigDecimal prevClosing = monthlyBalanceRepository
-                .findByUserIdAndYearAndMonth(userId, prevMonth.getYear(), prevMonth.getMonthValue())
-                .map(mb -> mb.getClosingBalance() != null ? mb.getClosingBalance() : BigDecimal.ZERO)
-                .orElse(BigDecimal.ZERO);
-
-        // 2. Income (based on preference)
-        BigDecimal income;
-        LocalDate incomeStart, incomeEnd;
-
-        if ("C".equals(incomeMonth)) {
-            // Current month income
-            incomeStart = now.atDay(1);
-            incomeEnd = now.atEndOfMonth();
-        } else {
-            // Previous month income (default)
-            incomeStart = prevMonth.atDay(1);
-            incomeEnd = prevMonth.atEndOfMonth();
-        }
-
-        income = incomeRepository
-                .findByUserIdAndReceivedDateBetween(userId, incomeStart, incomeEnd)
-                .stream()
-                .map(i -> i.getAmount() != null ? i.getAmount() : BigDecimal.ZERO)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-        // 3. Current month expenses (net of completed adjustments)
-        LocalDate curStart = now.atDay(1);
-        LocalDate curEnd = now.atEndOfMonth();
-
-        BigDecimal curExpenses = expenseRepository
-                .findByUserIdAndExpenseDateBetween(userId, curStart, curEnd)
-                .stream()
-                .map(e -> e.getExpenseAmount() != null ? e.getExpenseAmount() : BigDecimal.ZERO)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-        // Subtract completed adjustments
-        BigDecimal completedAdjustments = adjustmentRepository
-                .getTotalCompletedAdjustmentsForUserInRange(userId, curStart, curEnd);
-        if (completedAdjustments == null) completedAdjustments = BigDecimal.ZERO;
-        curExpenses = curExpenses.subtract(completedAdjustments).max(BigDecimal.ZERO);
-
-        // Calculate new balance
-        BigDecimal newBalance = prevClosing.add(income).subtract(curExpenses);
-
-        // Update user
         User user = userOpt.get();
-        user.setCurrentClosingBalance(newBalance);
+        user.setCurrentClosingBalance(budget(user, YearMonth.now(clock)));
         userRepository.save(user);
+        logger.info("Updated current_closing_balance for userId={}: {}", userId, user.getCurrentClosingBalance());
+    }
 
-        logger.info("Updated current_closing_balance for userId={} (incomeMonth={}): prevClosing={} + income={} - expenses(net)={} = {}",
-                userId, incomeMonth, prevClosing, income, curExpenses, newBalance);
+    /** True when income counts for the month after it is received (the default). */
+    public boolean keepsIncomeForNextMonth(String userId) {
+        return userPreferencesService.findByUserId(userId).map(p -> !"C".equalsIgnoreCase(p.getIncomeMonth())).orElse(true);
+    }
+
+    /** What the bank shows at the end of the given day. */
+    public BigDecimal bankBalance(User user, LocalDate day) {
+        String id = user.getUserId();
+        BigDecimal opening = user.getBankOpening() != null ? user.getBankOpening() : BigDecimal.ZERO;
+        return opening.add(incomeRepository.totalUntil(id, day)).subtract(expenseRepository.totalUntil(id, day))
+                .add(adjustmentRepository.totalCompletedUntil(id, day));
+    }
+
+    /** Income received in the month that is kept for the next one; zero when income counts for its own month. */
+    public BigDecimal heldIncome(String userId, YearMonth month) {
+        if (!keepsIncomeForNextMonth(userId)) return BigDecimal.ZERO;
+        return incomeRepository.totalUntil(userId, month.atEndOfMonth())
+                .subtract(incomeRepository.totalUntil(userId, month.atDay(1).minusDays(1)));
+    }
+
+    /** What a month has left at its end, by what is entered so far. */
+    public BigDecimal budget(User user, YearMonth month) {
+        return bankBalance(user, month.atEndOfMonth()).subtract(heldIncome(user.getUserId(), month));
+    }
+
+    /** Makes the bank balance of that day the given amount, by moving what it counts from. */
+    @CacheEvict(cacheNames = "users", allEntries = true)
+    @Transactional
+    public void setBankBalance(String userId, BigDecimal amount, LocalDate day) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new com.expensetracker.exception.UserNotFoundException(userId));
+        shiftBankOpening(user, amount.subtract(bankBalance(user, day)));
+    }
+
+    /** Moves both balances by the given amount. */
+    @CacheEvict(cacheNames = "users", allEntries = true)
+    @Transactional
+    public void shiftBankOpening(User user, BigDecimal by) {
+        BigDecimal opening = user.getBankOpening() != null ? user.getBankOpening() : BigDecimal.ZERO;
+        user.setBankOpening(opening.add(by));
+        user.setCurrentClosingBalance(budget(user, YearMonth.now(clock)));
+        userRepository.save(user);
+        logger.info("Bank balance of userId={} moved by {}", user.getUserId(), by);
     }
 }
-

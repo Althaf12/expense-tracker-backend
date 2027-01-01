@@ -22,6 +22,9 @@ import java.time.YearMonth;
 import java.time.format.TextStyle;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Set;
+import java.util.Map;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.stream.Collectors;
 
@@ -137,27 +140,84 @@ public class IncomeEstimatesService {
     public int syncAllIncomeEstimatesToIncome() {
         YearMonth now = YearMonth.now(clock);
         int count = 0;
-        for (IncomeEstimates estimate : incomeEstimatesRepository.findAll()) {
+        Map<String, List<IncomeEstimates>> due = incomeEstimatesRepository.findAll().stream()
+                .filter(e -> !monthOf(e).isAfter(now)).collect(Collectors.groupingBy(IncomeEstimates::getUserId));
+        Set<Integer> arrived = new HashSet<>();
+        due.forEach((user, list) -> arrived.addAll(received(user, list)));
+        for (IncomeEstimates estimate : due.values().stream().flatMap(List::stream).toList()) {
             YearMonth month = monthOf(estimate);
-            if (month.isAfter(now)) continue;
 
-            Income income = new Income();
-            income.setUserId(estimate.getUserId());
-            income.setSource(estimate.getSource());
-            income.setAmount(estimate.getAmount());
-            income.setReceivedDate(estimate.getReceivedDate());
-            income.setMonth(estimate.getMonth());
-            income.setYear(estimate.getYear());
-            income.setLastUpdateTmstp(LocalDateTime.now());
-            incomeRepository.save(income);
-            count++;
+            if (!arrived.contains(estimate.getIncomeEstimatesId())) {
+                Income income = new Income();
+                income.setUserId(estimate.getUserId());
+                income.setSource(estimate.getSource());
+                income.setAmount(estimate.getAmount());
+                income.setReceivedDate(estimate.getReceivedDate());
+                income.setMonth(estimate.getMonth());
+                income.setYear(estimate.getYear());
+                income.setLastUpdateTmstp(LocalDateTime.now());
+                incomeRepository.save(income);
+                count++;
+            } else {
+                logger.info("Income estimate {} had arrived already, so it is not copied", estimate.getIncomeEstimatesId());
+            }
 
             YearMonth next = month.plusMonths(1);
             moveTo(estimate, month, next.isBefore(now) ? now : next);
+            estimate.setReceivedIncomeId(null);
             incomeEstimatesRepository.save(estimate);
         }
         logger.info("Income estimates sync complete: {} records copied to income, estimates moved to the next month", count);
         return count;
+    }
+
+    /** Income expected up to the end of this month that has not come in yet, soonest first. */
+    public List<IncomeEstimates> stillExpected(String userId) {
+        LocalDate end = YearMonth.now(clock).atEndOfMonth();
+        List<IncomeEstimates> due = incomeEstimatesRepository.findByUserIdOrderByYearDescMonthAsc(userId).stream()
+                .filter(e -> !e.getReceivedDate().isAfter(end)).toList();
+        Set<Integer> arrived = received(userId, due);
+        return due.stream().filter(e -> !arrived.contains(e.getIncomeEstimatesId()))
+                .sorted(java.util.Comparator.comparing(IncomeEstimates::getReceivedDate)).toList();
+    }
+
+    /**
+     * Ids of the estimates whose income is there already: linked when a statement was added, or else an income of the
+     * same month with the same name, or almost the same amount within a week. One income answers one estimate.
+     */
+    private Set<Integer> received(String userId, List<IncomeEstimates> estimates) {
+        Set<Integer> out = new HashSet<>();
+        Set<Integer> used = new HashSet<>();
+        for (IncomeEstimates e : estimates) {
+            if (e.getReceivedIncomeId() != null && incomeRepository.existsById(e.getReceivedIncomeId())) {
+                out.add(e.getIncomeEstimatesId());
+                used.add(e.getReceivedIncomeId());
+            }
+        }
+        Set<String> names = new HashSet<>();
+        estimates.forEach(e -> names.add(e.getSource().trim().toLowerCase(Locale.ENGLISH)));
+        for (boolean byName : new boolean[]{true, false}) {
+            for (IncomeEstimates e : estimates) {
+                if (out.contains(e.getIncomeEstimatesId())) continue;
+                YearMonth month = YearMonth.from(e.getReceivedDate());
+                incomeRepository.findByUserIdAndReceivedDateBetween(userId, month.atDay(1), month.atEndOfMonth()).stream()
+                        .filter(i -> !used.contains(i.getIncomeId()))
+                        .filter(i -> byName ? e.getSource().trim().equalsIgnoreCase(i.getSource().trim())
+                                // Another name: about the same day, and not the income of another estimate
+                                : nearlySame(e.getAmount(), i.getAmount()) && !names.contains(i.getSource().trim().toLowerCase(Locale.ENGLISH))
+                                && Math.abs(ChronoUnit.DAYS.between(e.getReceivedDate(), i.getReceivedDate())) <= 7)
+                        .findFirst().ifPresent(i -> {
+                            used.add(i.getIncomeId());
+                            out.add(e.getIncomeEstimatesId());
+                        });
+            }
+        }
+        return out;
+    }
+
+    /** Within one percent: a salary estimated at 1,41,753 that came in as 1,41,751. */
+    static boolean nearlySame(java.math.BigDecimal a, java.math.BigDecimal b) {
+        return a.subtract(b).abs().multiply(java.math.BigDecimal.valueOf(100)).compareTo(a.abs()) <= 0;
     }
 
     private static void moveTo(IncomeEstimates estimate, YearMonth from, YearMonth to) {

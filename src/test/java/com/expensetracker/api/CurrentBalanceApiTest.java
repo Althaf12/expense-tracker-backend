@@ -20,10 +20,11 @@ class CurrentBalanceApiTest extends ApiTestBase {
         String user = signedInCounting("C");
         income(user, "1000", lastMonth);
         income(user, "500", thisMonth);
-        assertThat(balance(user)).isEqualByComparingTo("500");
+        // An income of a closed month is still money in the bank
+        assertThat(balance(user)).isEqualByComparingTo("1500");
 
         expense(user, "Lunch", "100", category(user, "Food"), thisMonth);
-        assertThat(balance(user)).isEqualByComparingTo("400");
+        assertThat(balance(user)).isEqualByComparingTo("1400");
     }
 
     @Test

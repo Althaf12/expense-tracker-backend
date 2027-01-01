@@ -47,9 +47,11 @@ public class HdfcStatementParserService {
     public static class StatementParseResult {
         private final List<BankStatementTransactionDTO> transactions;
         private final BigDecimal summaryClosingBalance;
+        private final BigDecimal summaryOpeningBalance;
 
         public StatementParseResult(List<BankStatementTransactionDTO> transactions,
-                                    BigDecimal summaryClosingBalance) {
+                                    BigDecimal summaryClosingBalance, BigDecimal summaryOpeningBalance) {
+            this.summaryOpeningBalance = summaryOpeningBalance;
             this.transactions          = transactions;
             this.summaryClosingBalance = summaryClosingBalance;
         }
@@ -57,6 +59,8 @@ public class HdfcStatementParserService {
         public List<BankStatementTransactionDTO> getTransactions() { return transactions; }
         /** May be {@code null} if the summary section was not found in the PDF. */
         public BigDecimal getSummaryClosingBalance() { return summaryClosingBalance; }
+        /** The balance before the first transaction; {@code null} if it was not found. */
+        public BigDecimal getSummaryOpeningBalance() { return summaryOpeningBalance; }
     }
 
     private static final Logger logger = LoggerFactory.getLogger(HdfcStatementParserService.class);
@@ -174,6 +178,7 @@ public class HdfcStatementParserService {
         boolean      inSummary             = false;
         List<String> currentBlock          = new ArrayList<>();
         BigDecimal   summaryClosingBalance  = null;
+        BigDecimal   summaryOpeningBalance  = null;
 
         for (String rawLine : lines) {
             String line = rawLine.trim();
@@ -185,6 +190,8 @@ public class HdfcStatementParserService {
                 if (!rowAmounts.isEmpty()) {
                     // The last amount on the values row is the summary closing balance
                     summaryClosingBalance = rowAmounts.get(rowAmounts.size() - 1);
+                    // Opening balance, debits, credits, closing balance
+                    if (rowAmounts.size() == 4) summaryOpeningBalance = rowAmounts.get(0);
                     logger.info("STATEMENT SUMMARY closing balance = {}", summaryClosingBalance);
                     break; // Nothing left to parse after this
                 }
@@ -257,7 +264,7 @@ public class HdfcStatementParserService {
 
         logger.info("Parsed {} transactions from HDFC bank statement. Summary closing balance: {}",
                 transactions.size(), summaryClosingBalance);
-        return new StatementParseResult(transactions, summaryClosingBalance);
+        return new StatementParseResult(transactions, summaryClosingBalance, summaryOpeningBalance);
     }
 
     /** Extracts all {@code x,xx,xxx.xx}-style amounts from a line. */

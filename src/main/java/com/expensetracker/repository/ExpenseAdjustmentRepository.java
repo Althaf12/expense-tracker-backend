@@ -71,4 +71,14 @@ public interface ExpenseAdjustmentRepository extends JpaRepository<ExpenseAdjust
     void deleteByExpensesId(Integer expensesId);
 
     boolean existsByExpensesId(Integer expensesId);
+
+    /** Completed refunds of a user up to and including a day. */
+    @Query("SELECT COALESCE(SUM(ea.adjustmentAmount), 0) FROM ExpenseAdjustment ea " +
+           "WHERE ea.userId = :userId AND ea.status = 'COMPLETED' AND ea.adjustmentDate <= :until")
+    BigDecimal totalCompletedUntil(@Param("userId") String userId, @Param("until") java.time.LocalDate until);
+
+    @Query("SELECT ea FROM ExpenseAdjustment ea WHERE ea.userId = :userId AND ea.status = 'COMPLETED' " +
+           "AND ea.adjustmentDate BETWEEN :start AND :end")
+    java.util.List<ExpenseAdjustment> findCompletedBetween(@Param("userId") String userId,
+            @Param("start") java.time.LocalDate start, @Param("end") java.time.LocalDate end);
 }

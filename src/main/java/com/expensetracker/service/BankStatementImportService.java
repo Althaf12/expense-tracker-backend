@@ -1,5 +1,24 @@
 package com.expensetracker.service;
 
+import com.expensetracker.dto.StatementPreview;
+import com.expensetracker.model.MonthlyBalance;
+import com.expensetracker.repository.ExpenseAdjustmentRepository;
+import com.expensetracker.repository.IncomeEstimatesRepository;
+import com.expensetracker.repository.MonthlyBalanceRepository;
+import com.expensetracker.service.StatementMatcher.Entry;
+import com.expensetracker.service.StatementMatcher.Kind;
+import com.expensetracker.service.StatementMatcher.Line;
+import com.expensetracker.service.StatementMatcher.Match;
+import org.springframework.cache.annotation.CacheEvict;
+import java.time.Clock;
+import java.time.YearMonth;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import com.expensetracker.dto.BankStatementImportResult;
 import com.expensetracker.dto.BankStatementTransactionDTO;
 import com.expensetracker.exception.BankStatementProcessingException;
@@ -29,24 +48,14 @@ import java.util.Locale;
 import java.util.Optional;
 
 /**
- * Orchestrates importing transactions from an HDFC bank statement PDF into
- * the expense / income tables.
+ * Adds the transactions of an HDFC statement PDF to the expenses and incomes.
  *
- * <h3>Import algorithm</h3>
  * <ol>
- *   <li>Parse all transactions from the PDF via {@link HdfcStatementParserService}.</li>
- *   <li>Fetch the user's {@code current_closing_balance} from the {@code users} table.</li>
- *   <li>Find the first transaction in the statement whose closing balance equals
- *       the user's current closing balance.  If none is found, throw a
- *       {@link BankStatementProcessingException} asking the user to upload a more
- *       recent statement.</li>
- *   <li>Process every transaction <em>after</em> the match point:
- *       <ul>
- *         <li>Closing balance decreased  → withdrawal  → add {@link Expense}.</li>
- *         <li>Closing balance increased  → deposit     → add {@link Income}.</li>
- *         <li>No change                  → skip.</li>
- *       </ul>
- *   </li>
+ *   <li>Find where the new lines start: after the last line that was uploaded before; else after the line that shows
+ *       the user's bank balance; else after the line that shows the closing balance of one of the last months; else at
+ *       the beginning.</li>
+ *   <li>Compare those lines with what is in the app ({@link StatementMatcher}), so that nothing is added twice.</li>
+ *   <li>{@link #preview} shows the result; {@link #importStatement} does the same again and applies the choices.</li>
  * </ol>
  */
 @Service
@@ -68,6 +77,13 @@ public class BankStatementImportService {
     private final ClosingBalanceService closingBalanceService;
     private final BankStatementPasswordService passwordService;
     private final org.springframework.context.ApplicationEventPublisher events;
+    private final CurrentBalanceUpdateService balances;
+    private final RecurringService recurring;
+    private final IncomeEstimatesService estimates;
+    private final IncomeEstimatesRepository estimatesRepository;
+    private final ExpenseAdjustmentRepository adjustmentRepository;
+    private final MonthlyBalanceRepository monthlyBalanceRepository;
+    private final Clock clock;
 
     @Autowired
     public BankStatementImportService(HdfcStatementParserService parserService,
@@ -78,7 +94,14 @@ public class BankStatementImportService {
                                       IncomeRepository incomeRepository,
                                       ClosingBalanceService closingBalanceService,
                                       BankStatementPasswordService passwordService,
-                                      org.springframework.context.ApplicationEventPublisher events) {
+                                      org.springframework.context.ApplicationEventPublisher events,
+                                      CurrentBalanceUpdateService balances,
+                                      RecurringService recurring,
+                                      IncomeEstimatesService estimates,
+                                      IncomeEstimatesRepository estimatesRepository,
+                                      ExpenseAdjustmentRepository adjustmentRepository,
+                                      MonthlyBalanceRepository monthlyBalanceRepository,
+                                      Clock clock) {
         this.parserService        = parserService;
         this.userRepository       = userRepository;
         this.categoryRepository   = categoryRepository;
@@ -88,6 +111,13 @@ public class BankStatementImportService {
         this.closingBalanceService = closingBalanceService;
         this.passwordService      = passwordService;
         this.events               = events;
+        this.balances             = balances;
+        this.recurring            = recurring;
+        this.estimates            = estimates;
+        this.estimatesRepository  = estimatesRepository;
+        this.adjustmentRepository = adjustmentRepository;
+        this.monthlyBalanceRepository = monthlyBalanceRepository;
+        this.clock                = clock;
     }
 
     // -----------------------------------------------------------------------
@@ -116,14 +146,18 @@ public class BankStatementImportService {
      * @param explicitPassword  plain-text password supplied by the user (may be {@code null})
      * @param useStoredPassword when {@code true} the DB-stored password is used
      * @param storePassword     when {@code true} the supplied {@code explicitPassword} is saved to DB
+     * @param choices           what the user picked per line (its ref): ADD, SKIP or the key of an option. Lines
+     *                          without one get the same default as in the preview; {@code null} means all defaults
      * @return summary of what was imported
      */
     @Transactional
+    @CacheEvict(cacheNames = {"expenses", "incomes", "users"}, allEntries = true)
     public BankStatementImportResult importStatement(MultipartFile file,
                                                      String userId,
                                                      String explicitPassword,
                                                      boolean useStoredPassword,
-                                                     boolean storePassword) {
+                                                     boolean storePassword,
+                                                     Map<String, String> choices) {
         // ── 1. Validate user ────────────────────────────────────────────────
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new UserNotFoundException(userId));
@@ -142,112 +176,235 @@ public class BankStatementImportService {
                     + ". Please create at least one active expense category before importing.");
         }
 
-        // ── 4. Parse PDF ─────────────────────────────────────────────────────
-        HdfcStatementParserService.StatementParseResult parseResult =
-                parserService.parseStatement(file, effectivePassword);
+        // ── 4. Read the PDF and compare it with what is in the app ───────────
+        Plan plan = plan(user, parserService.parseStatement(file, effectivePassword));
 
-        List<BankStatementTransactionDTO> transactions = parseResult.getTransactions();
-        BigDecimal statementSummaryBalance = parseResult.getSummaryClosingBalance();
-
-        if (transactions.isEmpty()) {
-            throw new BankStatementProcessingException(
-                    "No transactions could be parsed from the uploaded bank statement. "
-                    + "Please ensure this is a valid HDFC Bank account statement.");
-        }
-
-        // ── 5. Match user's current closing balance ──────────────────────────
-        BigDecimal userClosingBalance = user.getCurrentClosingBalance();
-        if (userClosingBalance == null) userClosingBalance = BigDecimal.ZERO;
-
-        int matchIndex = findMatchIndex(transactions, userClosingBalance);
-        if (matchIndex < 0) {
-            throw new BankStatementProcessingException(
-                    "No matching transactions found for the current closing balance ("
-                    + userClosingBalance + "). "
-                    + "Please upload the latest account statement that contains "
-                    + "a transaction with this closing balance.");
-        }
-
-        logger.info("Closing balance {} matched at index {} for userId={}", userClosingBalance, matchIndex, userId);
-
-        // ── 6. Import transactions after the match point ─────────────────────
-        int expensesAdded = 0;
-        java.util.Set<java.time.YearMonth> changedMonths = new java.util.HashSet<>();
-        int incomesAdded  = 0;
-        int skippedCount  = 0;
-
-        BigDecimal prevClosing = transactions.get(matchIndex).getClosingBalance();
-
-        for (int i = matchIndex + 1; i < transactions.size(); i++) {
-            BankStatementTransactionDTO txn = transactions.get(i);
-            BigDecimal currClosing = txn.getClosingBalance();
-
-            if (currClosing == null) {
-                messages.add("Skipped transaction at index " + i + " (null closing balance).");
+        // ── 5. Apply the choices ─────────────────────────────────────────────
+        int expensesAdded = 0, incomesAdded = 0, alreadyThere = 0, skippedCount = 0;
+        Set<YearMonth> changedMonths = new HashSet<>();
+        Set<String> taken = new HashSet<>();
+        for (Match m : plan.lines()) {
+            Line line = m.line();
+            String choice = choices == null ? null : choices.get(line.ref());
+            if (choice == null) choice = defaultChoice(m);
+            if (choice.equals(SKIP)) {
                 skippedCount++;
                 continue;
             }
-
-            BigDecimal diff = currClosing.subtract(prevClosing);
-
-            if (diff.compareTo(BigDecimal.ZERO) < 0) {
-                saveExpense(userId, categoryFor(userId, txn.getNarration(), resolvedCategoryId), txn, diff.abs());
-                expensesAdded++;
-                if (txn.getTransactionDate() != null) changedMonths.add(java.time.YearMonth.from(txn.getTransactionDate()));
-                logger.debug("Added expense: amount={}, narration={}", diff.abs(), txn.getNarration());
-            } else if (diff.compareTo(BigDecimal.ZERO) > 0) {
-                saveIncome(userId, txn, diff);
-                incomesAdded++;
-                logger.debug("Added income: amount={}, narration={}", diff, txn.getNarration());
-            } else {
-                messages.add("Skipped transaction on " + txn.getTransactionDate()
-                        + " (zero net change): " + truncate(txn.getNarration(), 60));
-                skippedCount++;
+            if (choice.equals(ADD)) {
+                if (line.income()) {
+                    saveIncome(userId, line, line.narration());
+                    incomesAdded++;
+                } else {
+                    saveExpense(userId, line, expenseNameFor(line.narration()), categoryFor(userId, line.narration(), resolvedCategoryId));
+                    expensesAdded++;
+                    changedMonths.add(YearMonth.from(line.date()));
+                }
+                continue;
             }
-
-            prevClosing = currClosing;
+            String key = choice;
+            Entry entry = m.options().stream().filter(o -> o.key().equals(key)).findFirst().orElseThrow(() ->
+                    new BankStatementProcessingException("Your entries changed since you checked this statement. Please upload it again."));
+            if (!taken.add(key)) {
+                throw new BankStatementProcessingException("Two statement lines are set to be the same entry, \"" + entry.name()
+                        + "\". Please choose one of them.");
+            }
+            switch (entry.kind()) {
+                case EXPENSE -> {
+                    Expense e = expenseRepository.findById(Integer.valueOf(entry.id())).orElseThrow();
+                    if (e.getExpenseAmount().compareTo(line.amount()) != 0) {
+                        e.setExpenseAmount(line.amount());
+                        changedMonths.add(YearMonth.from(e.getExpenseDate()));
+                    }
+                    e.setBankRef(line.ref());
+                    expenseRepository.save(e);
+                    alreadyThere++;
+                }
+                case INCOME -> {
+                    Income i = incomeRepository.findById(Integer.valueOf(entry.id())).orElseThrow();
+                    i.setAmount(line.amount());
+                    i.setBankRef(line.ref());
+                    incomeRepository.save(i);
+                    alreadyThere++;
+                }
+                case REFUND -> alreadyThere++;
+                case ESTIMATE -> {
+                    Income saved = saveIncome(userId, line, entry.name());
+                    estimatesRepository.findByIncomeEstimatesIdAndUserId(Integer.valueOf(entry.id()), userId).ifPresent(est -> {
+                        est.setReceivedIncomeId(saved.getIncomeId());
+                        estimatesRepository.save(est);
+                    });
+                    incomesAdded++;
+                }
+                case RECURRING -> {
+                    RecurringService.Unposted due = plan.unposted().get(entry.id());
+                    Expense saved = saveExpense(userId, line, due.name(), due.categoryId());
+                    if (recurring.paidBy(due.recurringId(), due.date(), saved.getExpensesId())) {
+                        expensesAdded++;
+                        changedMonths.add(YearMonth.from(line.date()));
+                    } else {
+                        // It was marked as paid a moment ago
+                        expenseRepository.delete(saved);
+                        alreadyThere++;
+                    }
+                }
+            }
         }
 
-        // ── 7. Recalculate closing balance ───────────────────────────────────
-        if (expensesAdded > 0 || incomesAdded > 0) {
-            closingBalanceService.recalculate(userId);
+        // ── 6. Remember where this statement ended, and refresh the balance ──
+        String lastRef = plan.lastRef();
+        if (user.getStatementRef() == null || dayOf(user.getStatementRef()).compareTo(dayOf(lastRef)) <= 0) {
+            user.setStatementRef(lastRef);
         }
+        userRepository.save(user);
+        closingBalanceService.recalculate(userId);
         // Budget alerts run once this import is committed
         if (!changedMonths.isEmpty()) events.publishEvent(new ExpensesChangedEvent(userId, changedMonths));
 
-        // ── 8. Balance reconciliation ────────────────────────────────────────
+        // ── 7. Compare with the bank, on the last day of the statement ───────
         String balanceWarning = null;
-        if (statementSummaryBalance != null) {
-            BigDecimal trackedBalance = userRepository.findById(userId)
-                    .map(u -> u.getCurrentClosingBalance() != null ? u.getCurrentClosingBalance() : BigDecimal.ZERO)
-                    .orElse(BigDecimal.ZERO);
-
-            if (trackedBalance.compareTo(statementSummaryBalance) != 0) {
-                balanceWarning = String.format(
-                        "Closing balance mismatch: the bank statement shows ₹%s but your tracked balance is ₹%s. "
-                        + "Please review the imported transactions manually to identify any discrepancies.",
-                        statementSummaryBalance.toPlainString(),
-                        trackedBalance.toPlainString());
-                logger.warn("Balance mismatch for userId={}: statement={}, tracked={}",
-                        userId, statementSummaryBalance, trackedBalance);
-            } else {
-                logger.info("Balance reconciliation OK for userId={}: both = {}", userId, trackedBalance);
-            }
-        } else {
-            logger.warn("STATEMENT SUMMARY not found in PDF for userId={}; skipping balance check.", userId);
+        BigDecimal tracked = balances.bankBalance(user, plan.lastDay());
+        if (tracked.compareTo(plan.closing()) != 0) {
+            balanceWarning = String.format(
+                    "On %s your bank shows ₹%s, but the app has ₹%s.",
+                    plan.lastDay(), plan.closing().toPlainString(), tracked.toPlainString());
         }
 
-        logger.info("Import complete for userId={}: expenses={}, incomes={}, skipped={}",
-                userId, expensesAdded, incomesAdded, skippedCount);
+        logger.info("Import complete for userId={}: start={}, expenses={}, incomes={}, alreadyThere={}, skipped={}, balanceMatches={}",
+                userId, plan.startedFrom(), expensesAdded, incomesAdded, alreadyThere, skippedCount, balanceWarning == null);
 
         BankStatementImportResult result = new BankStatementImportResult();
         result.setExpensesAdded(expensesAdded);
         result.setIncomesAdded(incomesAdded);
+        result.setAlreadyThere(alreadyThere);
         result.setSkippedCount(skippedCount);
         result.setMessages(messages);
-        result.setStatementClosingBalance(statementSummaryBalance);
+        result.setStatementClosingBalance(plan.closing());
+        result.setStatementDate(plan.lastDay());
+        result.setBankBalance(tracked);
         result.setBalanceMatchWarning(balanceWarning);
         return result;
+    }
+
+    /** What {@link #importStatement} would do. Changes nothing. */
+    @Transactional(readOnly = true)
+    public StatementPreview preview(MultipartFile file, String userId, String explicitPassword, boolean useStoredPassword) {
+        User user = userRepository.findById(userId).orElseThrow(() -> new UserNotFoundException(userId));
+        List<String> messages = new ArrayList<>();
+        String password = resolvePassword(userId, explicitPassword, useStoredPassword, false, file, messages);
+        Plan plan = plan(user, parserService.parseStatement(file, password));
+        List<StatementPreview.Line> lines = plan.lines().stream().map(m -> new StatementPreview.Line(
+                m.line().ref(), m.line().date(), m.line().narration(), m.line().amount(), m.line().income(), m.status().name(),
+                defaultChoice(m), m.options().stream().map(o ->
+                        new StatementPreview.Option(o.key(), o.kind().name(), o.name(), o.amount(), o.date())).toList())).toList();
+        return new StatementPreview(plan.startedFrom(), plan.startDate(), plan.earlier(), plan.lastDay(), plan.closing(), lines, List.of());
+    }
+
+    // -----------------------------------------------------------------------
+    // Comparing with the app
+    // -----------------------------------------------------------------------
+
+    private static final String ADD = "ADD";
+    private static final String SKIP = "SKIP";
+
+    private record Plan(String startedFrom, LocalDate startDate, int earlier, List<Match> lines,
+                        Map<String, RecurringService.Unposted> unposted, String lastRef, LocalDate lastDay, BigDecimal closing) {}
+
+    private static String defaultChoice(Match m) {
+        return m.entry() != null ? m.entry().key() : ADD;
+    }
+
+    /** The bank's own identity of a line: its day, reference number and the balance after it. */
+    private static String refOf(BankStatementTransactionDTO t) {
+        return t.getTransactionDate() + "|" + t.getReferenceNo() + "|" + t.getClosingBalance().toPlainString();
+    }
+
+    private static String dayOf(String ref) {
+        return ref.substring(0, 10);
+    }
+
+    private Plan plan(User user, HdfcStatementParserService.StatementParseResult statement) {
+        List<BankStatementTransactionDTO> rows = statement.getTransactions().stream()
+                .filter(t -> t.getClosingBalance() != null && t.getTransactionDate() != null).toList();
+        if (rows.isEmpty()) {
+            throw new BankStatementProcessingException(
+                    "No transactions could be parsed from the uploaded bank statement. "
+                    + "Please ensure this is a valid HDFC Bank account statement.");
+        }
+        String userId = user.getUserId();
+        LocalDate first = rows.stream().map(BankStatementTransactionDTO::getTransactionDate).min(LocalDate::compareTo).orElseThrow();
+        LocalDate last = rows.stream().map(BankStatementTransactionDTO::getTransactionDate).max(LocalDate::compareTo).orElseThrow();
+        LocalDate from = first.minusDays(StatementMatcher.INCOME_DAYS), to = last.plusDays(StatementMatcher.INCOME_DAYS);
+
+        List<Entry> entries = new ArrayList<>();
+        expenseRepository.findByUserIdAndExpenseDateBetween(userId, from, to).stream().filter(e -> e.getExpenseAmount() != null)
+                .forEach(e -> entries.add(new Entry(Kind.EXPENSE, String.valueOf(e.getExpensesId()), e.getExpenseName(),
+                        e.getExpenseAmount(), e.getExpenseDate(), e.getBankRef())));
+        incomeRepository.findByUserIdAndReceivedDateBetween(userId, from, to)
+                .forEach(i -> entries.add(new Entry(Kind.INCOME, String.valueOf(i.getIncomeId()), i.getSource(),
+                        i.getAmount(), i.getReceivedDate(), i.getBankRef())));
+
+        // Where the new lines start
+        Set<String> known = entries.stream().map(Entry::bankRef).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (user.getStatementRef() != null) known.add(user.getStatementRef());
+        String startedFrom = "LAST_UPLOAD";
+        int start = lastIndex(rows, t -> known.contains(refOf(t)));
+        if (start < 0) {
+            startedFrom = "BANK_BALANCE";
+            BigDecimal bank = balances.bankBalance(user, LocalDate.now(clock));
+            start = lastIndex(rows, t -> t.getClosingBalance().compareTo(bank) == 0);
+        }
+        // Nothing uploaded before the 1st: continue from where a month closed
+        for (int back = 1; start < 0 && back <= 3; back++) {
+            startedFrom = "MONTH_CLOSING";
+            YearMonth month = YearMonth.now(clock).minusMonths(back);
+            BigDecimal closing = monthlyBalanceRepository.findByUserIdAndYearAndMonth(userId, month.getYear(), month.getMonthValue())
+                    .map(MonthlyBalance::getClosingBalance).orElse(null);
+            if (closing == null) continue;
+            // The bank also holds the salary that is kept for the next month
+            for (BigDecimal balance : List.of(closing.add(balances.heldIncome(userId, month)), closing)) {
+                if (start < 0) start = lastIndex(rows, t -> !t.getTransactionDate().isAfter(month.atEndOfMonth())
+                        && t.getClosingBalance().compareTo(balance) == 0);
+            }
+        }
+        if (start < 0) startedFrom = "BEGINNING";
+
+        List<Line> lines = new ArrayList<>();
+        int earlier = 0;
+        BigDecimal before = statement.getSummaryOpeningBalance();
+        for (int i = 0; i < rows.size(); i++) {
+            BankStatementTransactionDTO t = rows.get(i);
+            BigDecimal change = before == null ? BigDecimal.ZERO : t.getClosingBalance().subtract(before);
+            before = t.getClosingBalance();
+            if (change.signum() == 0) continue;
+            if (i <= start) earlier++;
+            lines.add(new Line(refOf(t), t.getTransactionDate(), t.getValueDate() != null ? t.getValueDate() : t.getTransactionDate(),
+                    t.getNarration(), change.abs(), change.signum() > 0));
+        }
+
+        adjustmentRepository.findCompletedBetween(userId, from, to).forEach(a -> entries.add(new Entry(Kind.REFUND,
+                String.valueOf(a.getExpenseAdjustmentsId()), a.getAdjustmentReason(), a.getAdjustmentAmount(), a.getAdjustmentDate(), null)));
+        estimates.stillExpected(userId).forEach(e -> entries.add(new Entry(Kind.ESTIMATE,
+                String.valueOf(e.getIncomeEstimatesId()), e.getSource(), e.getAmount(), e.getReceivedDate(), null)));
+        Map<String, RecurringService.Unposted> unposted = new HashMap<>();
+        for (Line line : lines.subList(earlier, lines.size())) {
+            if (line.income()) continue;
+            for (RecurringService.Unposted u : recurring.unposted(userId, line.amount(), line.date(), StatementMatcher.DAYS)) {
+                String id = u.recurringId() + ":" + u.date();
+                if (unposted.put(id, u) == null) entries.add(new Entry(Kind.RECURRING, id, u.name(), line.amount(), u.date(), null));
+            }
+        }
+
+        // The earlier lines take their own entries first, so that those are not mistaken for a new line
+        List<Match> matches = StatementMatcher.match(lines, entries);
+        BankStatementTransactionDTO end = rows.get(rows.size() - 1);
+        return new Plan(startedFrom, start < 0 ? first : rows.get(start).getTransactionDate(), earlier,
+                matches.subList(earlier, matches.size()), unposted, refOf(end), end.getTransactionDate(), end.getClosingBalance());
+    }
+
+    private static int lastIndex(List<BankStatementTransactionDTO> rows, Predicate<BankStatementTransactionDTO> test) {
+        for (int i = rows.size() - 1; i >= 0; i--) if (test.test(rows.get(i))) return i;
+        return -1;
     }
 
     // -----------------------------------------------------------------------
@@ -383,57 +540,35 @@ public class BankStatementImportService {
         return null;
     }
 
-    /**
-     * Finds the index of the first transaction whose closing balance equals
-     * {@code targetBalance}, using {@link BigDecimal#compareTo} for equality.
-     *
-     * @return the index, or {@code -1} if not found
-     */
-    private int findMatchIndex(List<BankStatementTransactionDTO> transactions,
-                               BigDecimal targetBalance) {
-        for (int i = 0; i < transactions.size(); i++) {
-            BigDecimal cb = transactions.get(i).getClosingBalance();
-            if (cb != null && cb.compareTo(targetBalance) == 0) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    /** Persists a withdrawal transaction as an {@link Expense}. */
     /** The category a rule gives this narration, else the category the import would have used anyway. */
     public Integer categoryFor(String userId, String narration, Integer fallbackCategoryId) {
         return categoryRules.match(userId, narration).map(m -> m.categoryId()).orElse(fallbackCategoryId);
     }
 
-    private void saveExpense(String userId,
-                             Integer categoryId,
-                             BankStatementTransactionDTO txn,
-                             BigDecimal amount) {
+    private Expense saveExpense(String userId, Line line, String name, Integer categoryId) {
         Expense expense = new Expense();
         expense.setUserId(userId);
-        expense.setExpenseName(expenseNameFor(txn.getNarration()));
-        expense.setExpenseAmount(amount);
+        expense.setExpenseName(name);
+        expense.setExpenseAmount(line.amount());
         expense.setUserExpenseCategoryId(categoryId);
-        expense.setExpenseDate(txn.getTransactionDate());
+        expense.setExpenseDate(line.date());
+        expense.setBankRef(line.ref());
         expense.setLastUpdateTmstp(LocalDateTime.now());
-        expenseRepository.save(expense);
+        return expenseRepository.save(expense);
     }
 
-    /** Persists a deposit transaction as an {@link Income}. */
-    private void saveIncome(String userId,
-                            BankStatementTransactionDTO txn,
-                            BigDecimal amount) {
-        LocalDate date = txn.getTransactionDate();
+    private Income saveIncome(String userId, Line line, String source) {
+        LocalDate date = line.date();
         Income income = new Income();
         income.setUserId(userId);
-        income.setSource(truncate(txn.getNarration(), MAX_NAME_LENGTH));
-        income.setAmount(amount);
+        income.setSource(truncate(source, MAX_NAME_LENGTH));
+        income.setAmount(line.amount());
         income.setReceivedDate(date);
         income.setMonth(date.getMonth().getDisplayName(TextStyle.FULL, Locale.ENGLISH).toUpperCase());
         income.setYear(date.getYear());
+        income.setBankRef(line.ref());
         income.setLastUpdateTmstp(LocalDateTime.now());
-        incomeRepository.save(income);
+        return incomeRepository.save(income);
     }
 
     /**
